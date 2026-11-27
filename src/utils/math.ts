@@ -49,3 +49,44 @@ export function solveMonotone(
     }
     return input;
 }
+
+/** Where `fn` is 0 at one of the inputs, or crosses 0 between two neighboring ones at which it has opposite signs, found by bisection; a NaN output has no sign. */
+export function rootsAcross(fn: (input: number) => number, inputs: readonly number[], steps = 60): number[] {
+    const outputs = inputs.map(fn);
+    return inputs.flatMap((input, index) => {
+        const [output, nextOutput] = [outputs[index]!, outputs[index + 1]];
+        if (output === 0) return [input];
+        const crossesToNext = nextOutput !== undefined && output * nextOutput < 0;
+        return crossesToNext ? [rootBetween(fn, input, inputs[index + 1]!, Math.sign(output), steps)] : [];
+    });
+}
+
+/** Where `fn`, which has the sign `lowSign` at `low` and the opposite one at `high`, crosses 0 between them, by bisection. */
+function rootBetween(fn: (input: number) => number, low: number, high: number, lowSign: number, steps: number): number {
+    for (let step = 0; step < steps; step++) {
+        const middle = (low + high) / 2;
+        if (Math.sign(fn(middle)) === lowSign) low = middle;
+        else high = middle;
+    }
+    return (low + high) / 2;
+}
+
+const inverseGoldenRatio = (Math.sqrt(5) - 1) / 2;
+
+/** The height of the one peak of `fn` between `low` and `high`, by golden-section search. */
+export function peakOf(fn: (input: number) => number, low: number, high: number, steps = 30): number {
+    let [left, right] = [high - inverseGoldenRatio * (high - low), low + inverseGoldenRatio * (high - low)];
+    let [leftOutput, rightOutput] = [fn(left), fn(right)];
+    for (let step = 0; step < steps; step++) {
+        if (leftOutput < rightOutput) {
+            [low, left, leftOutput] = [left, right, rightOutput];
+            right = low + inverseGoldenRatio * (high - low);
+            rightOutput = fn(right);
+        } else {
+            [high, right, rightOutput] = [right, left, leftOutput];
+            left = high - inverseGoldenRatio * (high - low);
+            leftOutput = fn(left);
+        }
+    }
+    return Math.max(leftOutput, rightOutput);
+}

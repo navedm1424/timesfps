@@ -215,22 +215,40 @@ export class SpringEasing extends Easing {
     readonly turningTimes: readonly Seconds[];
     private readonly closingStart: Seconds;
     private readonly closingGap: Progress;
+    /** The progress per second the closing gap adds once it starts closing. */
+    private readonly closingSlope: number;
+    private cachedInflectionTimes?: readonly Seconds[];
 
     constructor(readonly spring: DampedSpring, readonly duration: Seconds, windowStart?: number, windowEnd?: number) {
         super(windowStart, windowEnd);
         this.turningTimes = spring.turningTimes(duration);
         this.closingStart = this.turningTimes.at(-1) ?? 0;
         this.closingGap = 1 - spring.positionAt(duration);
+        this.closingSlope = this.closingGap / (duration - this.closingStart);
+    }
+
+    /** The times at which the spring's acceleration changes sign, in order; the closing gap closes linearly, so they're the spring's own. Only fitting needs them, so they're found when first asked for. */
+    get inflectionTimes(): readonly Seconds[] {
+        return this.cachedInflectionTimes ??= this.spring.inflectionTimes(this.duration);
     }
 
     progressAtTime(time: Seconds): Progress {
         return this.spring.positionAt(time) + this.closingGap * Math.max(0, invLerp(this.closingStart, this.duration, time));
     }
 
-    /** The progress per second. */
+    /** The progress per second; where the slope jumps, as the closing gap starts closing, the slope just before. */
     slopeAtTime(time: Seconds): number {
-        const closingSlope = time > this.closingStart ? this.closingGap / (this.duration - this.closingStart) : 0;
-        return this.spring.velocityAt(time) + closingSlope;
+        return this.spring.velocityAt(time) + (time > this.closingStart ? this.closingSlope : 0);
+    }
+
+    /** The progress per second just after `time`: it differs from `slopeAtTime` only where the closing gap starts closing. */
+    slopeAfterTime(time: Seconds): number {
+        return this.spring.velocityAt(time) + (time >= this.closingStart ? this.closingSlope : 0);
+    }
+
+    /** The progress per second per second; the closing gap closes linearly, so it adds none. */
+    accelerationAtTime(time: Seconds): number {
+        return this.spring.accelerationAt(time);
     }
 
     protected progressAtInput(input: number): Progress {

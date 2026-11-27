@@ -7,6 +7,8 @@ interface SpringMotion {
     velocityAt(time: Seconds): number;
     /** The first time after `after` at which the velocity is 0, if there's one. */
     nextTurningTime(after: Seconds): Seconds | undefined;
+    /** The first time after `after` at which the acceleration is 0, if there's one. */
+    nextInflectionTime(after: Seconds): Seconds | undefined;
 }
 
 const startDisplacement = -1;
@@ -19,6 +21,8 @@ class UnderdampedMotion implements SpringMotion {
     private readonly sineAmount: number;
     /** The velocity is proportional to `cos(frequency·t + velocityPhase)`. */
     private readonly velocityPhase: number;
+    /** The acceleration is proportional to `cos(frequency·t + accelerationPhase)`: each derivative of a decaying cosine is one shifted back by `atan2(frequency, decayRate)`. */
+    private readonly accelerationPhase: number;
 
     constructor(naturalFrequency: number, dampingRatio: number, initialVelocity: number) {
         this.decayRate = dampingRatio * naturalFrequency;
@@ -26,6 +30,7 @@ class UnderdampedMotion implements SpringMotion {
         this.cosineAmount = startDisplacement;
         this.sineAmount = (initialVelocity + this.decayRate * startDisplacement) / this.frequency;
         this.velocityPhase = Math.atan2(this.velocitySineAmount(), this.velocityCosineAmount());
+        this.accelerationPhase = this.velocityPhase - Math.atan2(this.frequency, this.decayRate);
     }
 
     displacementAt(time: Seconds): number {
@@ -39,9 +44,18 @@ class UnderdampedMotion implements SpringMotion {
     }
 
     nextTurningTime(after: Seconds): Seconds {
+        return this.nextZeroTime(this.velocityPhase, after);
+    }
+
+    nextInflectionTime(after: Seconds): Seconds {
+        return this.nextZeroTime(this.accelerationPhase, after);
+    }
+
+    /** The first time after `after` at which `cos(frequency·t + phase)` is 0. */
+    private nextZeroTime(phase: number, after: Seconds): Seconds {
         const halfPeriod = Math.PI / this.frequency;
-        const turnsBefore = Math.floor((this.frequency * after + this.velocityPhase - Math.PI / 2) / Math.PI);
-        let time = (Math.PI / 2 - this.velocityPhase + (turnsBefore + 1) * Math.PI) / this.frequency;
+        const zerosBefore = Math.floor((this.frequency * after + phase - Math.PI / 2) / Math.PI);
+        let time = (Math.PI / 2 - phase + (zerosBefore + 1) * Math.PI) / this.frequency;
         while (time <= after + halfPeriod * 1e-9) time += halfPeriod;
         return time;
     }
@@ -73,8 +87,17 @@ class CriticallyDampedMotion implements SpringMotion {
     }
 
     nextTurningTime(after: Seconds): Seconds | undefined {
+        return this.nextZeroTime(1, after);
+    }
+
+    nextInflectionTime(after: Seconds): Seconds | undefined {
+        return this.nextZeroTime(2, after);
+    }
+
+    /** The first time after `after` at which the derivative of the given order, `(−ω)ⁿ·e^(−ω·t)·(startDisplacement + linearAmount·t − n·linearAmount/ω)`, is 0, if there's one. */
+    private nextZeroTime(order: 1 | 2, after: Seconds): Seconds | undefined {
         if (this.linearAmount === 0) return undefined;
-        const time = (this.linearAmount - this.naturalFrequency * startDisplacement) / (this.naturalFrequency * this.linearAmount);
+        const time = (order * this.linearAmount - this.naturalFrequency * startDisplacement) / (this.naturalFrequency * this.linearAmount);
         return time > after ? time : undefined;
     }
 }
@@ -85,7 +108,7 @@ class OverdampedMotion implements SpringMotion {
     private readonly fastRate: number;
     private readonly slowAmount: number;
     private readonly fastAmount: number;
-    /** How soon after `after` a turning time is only rounding noise, a billionth of the motion's time scale. */
+    /** How soon after `after` a turning or inflection time is only rounding noise, a billionth of the motion's time scale. */
     private readonly negligibleTime: Seconds;
 
     constructor(naturalFrequency: number, dampingRatio: number, initialVelocity: number) {
@@ -106,11 +129,28 @@ class OverdampedMotion implements SpringMotion {
     }
 
     nextTurningTime(after: Seconds): Seconds | undefined {
-        const ratio = -(this.fastAmount * this.fastRate) / (this.slowAmount * this.slowRate);
+        return this.nextZeroTime(1, after);
+    }
+
+    nextInflectionTime(after: Seconds): Seconds | undefined {
+        return this.nextZeroTime(2, after);
+    }
+
+    /** The first time after `after` at which the derivative of the given order, `slowAmount·slowRateⁿ·e^(slowRate·t) + fastAmount·fastRateⁿ·e^(fastRate·t)`, is 0, if there's one. */
+    private nextZeroTime(order: 1 | 2, after: Seconds): Seconds | undefined {
+        const ratio = -(this.fastAmount * this.fastRate ** order) / (this.slowAmount * this.slowRate ** order);
         if (!(ratio > 0)) return undefined;
         const time = Math.log(ratio) / (this.slowRate - this.fastRate);
         return time > after + this.negligibleTime ? time : undefined;
     }
+}
+
+/** Each time `nextTimeAfter` gives after 0, before `until`, in order. */
+function timesBefore(until: Seconds, nextTimeAfter: (after: Seconds) => Seconds | undefined): Seconds[] {
+    const times: Seconds[] = [];
+    for (let time = nextTimeAfter(0); time !== undefined && time < until; time = nextTimeAfter(time))
+        times.push(time);
+    return times;
 }
 
 /** Apple's mapping: a positive bounce lowers the damping ratio from 1, and a negative one raises it past 1. */
@@ -184,10 +224,12 @@ export class DampedSpring {
 
     /** The times after 0 at which the velocity is 0, before `until`, in order. */
     turningTimes(until: Seconds): Seconds[] {
-        const times: Seconds[] = [];
-        for (let time = this.motion.nextTurningTime(0); time !== undefined && time < until; time = this.motion.nextTurningTime(time))
-            times.push(time);
-        return times;
+        return timesBefore(until, after => this.motion.nextTurningTime(after));
+    }
+
+    /** The times after 0 at which the acceleration is 0, before `until`, in order. */
+    inflectionTimes(until: Seconds): Seconds[] {
+        return timesBefore(until, after => this.motion.nextInflectionTime(after));
     }
 
     /** When the spring comes within `restDelta` of its target for good. */

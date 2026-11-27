@@ -8,7 +8,7 @@ import {checkNumber, checkPositive, requireNumber, requireProperty} from "./util
 
 type ElementOf<A extends readonly string[]> = A extends readonly (infer ArrayElement)[] ? ArrayElement : never;
 
-const groupedTransitionKeys = {
+export const groupedTransitionKeys = {
     eased: ['duration', 'easing'],
     durationSpring: ['duration', 'bounce', 'velocity'],
     visualSpring: ['visualDuration', 'bounce', 'velocity'],

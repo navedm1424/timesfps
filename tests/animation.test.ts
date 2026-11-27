@@ -107,6 +107,24 @@ describe("DampedSpring factories", () => {
     });
 });
 
+describe("DampedSpring inflection times", () => {
+    it("are each time the acceleration changes sign, in every damping regime", () => {
+        const until = 3;
+        const sampleCount = 10000;
+        for (const [dampingRatio, initialVelocity] of [[0.3, 0], [0.3, -20], [1, 0], [1, 15], [2, 0], [2, 40]] as const) {
+            const spring = new DampedSpring(10, dampingRatio, initialVelocity);
+            // Off the round times, so no sample lands on an inflection.
+            const accelerationSigns = Array.from({length: sampleCount}, (_, sample) => Math.sign(spring.accelerationAt((sample + 0.37) / sampleCount * until)));
+            const signChanges = accelerationSigns.slice(1).filter((sign, index) => sign !== accelerationSigns[index]).length;
+
+            const inflectionTimes = spring.inflectionTimes(until);
+            expect(inflectionTimes).toHaveLength(signChanges);
+            for (const time of inflectionTimes)
+                expect(Math.sign(spring.accelerationAt(time - 1e-6))).toBe(-Math.sign(spring.accelerationAt(time + 1e-6)));
+        }
+    });
+});
+
 describe("stagger", () => {
     it("spaces neighbouring elements by `step`", () => {
         const delays = stagger({step: 0.1});

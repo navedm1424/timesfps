@@ -152,10 +152,10 @@ type SpringTransitionOptions =
 | `LinearEasing` | *u* | never | `linear` is the shared instance |
 | `CubicBezierEasing` | y at the curve parameter where x = *u* | x at y's turning parameters | `params`, `curve` (`src/cubic-bezier.ts`), static `check` |
 | `StepsEasing` | `clamp(floor(u·count) + startJump, 0, jumps) / jumps` | never | `params`, `jumpOffsets()`, the offsets strictly inside the window where it jumps, static `check` |
-| `SpringEasing` | the spring's position at *u*·`duration`, plus the closing gap | turning times / `duration` | `spring`, `duration`, `turningTimes`, `progressAtTime`, `slopeAtTime` |
+| `SpringEasing` | the spring's position at *u*·`duration`, plus the closing gap | turning times / `duration` | `spring`, `duration`, `turningTimes`, `inflectionTimes`, `progressAtTime`, `slopeAtTime`, `slopeAfterTime`, `accelerationAtTime` |
 
 - **Steps:** `jumps` is `count` for `jumpStart` and `jumpEnd`, `count − 1` for `jumpNone`, and `count + 1` for `jumpBoth`. `startJump` is 1 for `jumpStart` and `jumpBoth`, and 0 otherwise.
-- **Springs:** a `SpringEasing` is the spring's closed-form motion over its duration. It closes the gap left at the end, 1 − position(`duration`), evenly from its last turning time to its duration, so it ends at exactly 1 without a jump.
+- **Springs:** a `SpringEasing` is the spring's closed-form motion over its duration. It closes the gap left at the end, 1 − position(`duration`), evenly from its last turning time to its duration, so it ends at exactly 1 without a jump. Its slope jumps there instead, by the closing slope: `slopeAtTime` gives the slope just before a time, and `slopeAfterTime` the slope just after it. The closing adds no acceleration, so the inflection times are the spring's own.
 
 ### 2.4 Playback options
 
@@ -640,7 +640,7 @@ Every error has the type of what went wrong:
 | `src/easing-specifier.ts` | Easing specifiers, `cubicBezier`, `steps`, the presets and `linear`, `checkEasingSpecifier` and `resolveEasing` |
 | `src/easing.ts` | The windowed easing classes, their params types (`CubicBezierEasingParams`, `StepsEasingParams`, `StepPosition`), and the checks of their params |
 | `src/cubic-bezier.ts` | Cubic Bézier math: coordinates, inverses, turning points, inflections, splitting |
-| `src/damped-spring.ts` | Closed-form damped springs in each damping regime: positions, turning times, rest time, and the factories each spring kind is made with: `physical`, `visual`, and `restingAt`, which solves a spring that comes to rest at a duration |
+| `src/damped-spring.ts` | Closed-form damped springs in each damping regime: positions, turning and inflection times, each in closed form, rest time, and the factories each spring kind is made with: `physical`, `visual`, and `restingAt`, which solves a spring that comes to rest at a duration |
 | `src/transition.ts` | Transition options: their kinds, their keys, telling them apart, checking them, and resolving them into a `TransitionDescriptor`, cached by value |
 | `src/playback-options.ts` | `PlaybackOptions`, `RepeatOptions`, `RepeatMode`, `Stagger`, `RepeatDescriptor` and `Oscillation`, their checks and their clamps, `checkedStaggerOf`, `resolveDelay` and `repeatDescriptorOf` |
 | `src/stagger.ts` | The `stagger` utility, `StaggerSpacing`, `StaggerOptions` and `StaggerOrigin` |
@@ -656,7 +656,7 @@ Every error has the type of what went wrong:
 | `src/internals.ts` | The internals `site/` uses, which it imports as `timesfps/internals`; `tsconfig.json` leaves it out of the build |
 | `src/utils/validation.ts` | `checkNumber`, `checkPositive`, `requireNumber` and `requireProperty` |
 | `src/utils/environment.ts` | `isProduction`: whether a bundler built it for production, from `process.env.NODE_ENV`; false where `process` doesn't exist |
-| `src/utils/math.ts` | Interpolation and solving monotone functions |
+| `src/utils/math.ts` | Interpolation, solving monotone functions, roots by bisection (`rootsAcross`) and peaks by golden-section search (`peakOf`) |
 | `src/utils/records.ts` | Reading numeric-keyed records in order |
 | `src/utils/collections.ts` | `groupBy`, `getOrInsertComputed`, `partitionPoint` (binary search for the first item past a point), and `LeastRecentlyUsedCache` |
 | `src/tracks/track-entries.ts` | `TrackEntry`, with `repeats` and `repeatsForever`, `TrackStop`, and a track's entries, `TrackItem` and `TrackGroup`, with `timeAtOffset`: an entry's run, its stops, `null` for a missing value, and what the tracks stage gives |
@@ -674,7 +674,7 @@ Every error has the type of what went wrong:
 | `src/waapi/native-effect.ts` | `NativeEffect` and `nativeEffectsOf`: a resolved track entry into its effects, natively repeated or laid out in keyframes |
 | `src/waapi/keyframes.ts` | `keyframesOf`, `keyframesWithEffectEasingOf`, `NativeKeyframesBuilder`, `TimedKeyframe` and `NativeKeyframe`: resolved entries into native keyframes and easings |
 | `src/waapi/native-easing.ts` | `NativeEasing` and its CSS form |
-| `src/waapi/spring-fit.ts` | Fitting a spring easing with cubic Bézier segments |
+| `src/waapi/spring-fit.ts` | Fitting a spring easing with cubic Bézier segments that match its slope and curvature at both ends |
 
 Relative imports end in `.ts`, and `rewriteRelativeImportExtensions` makes the build emit `.js`. Turbopack doesn't map `.js` imports to `.ts` files, so this is what lets the site load the source.
 
@@ -951,7 +951,10 @@ Each syntax has two probes with different initial values. A value that the synta
 - **Iterations:** those around the range (`iterationIndicesAround`), with one more each side, since rounding may land a time in the next; the ones that don't run in the range add nothing.
 
 **Keyframes of an iteration** (`iterationKeyframesOf(scale, easing, start, end)`, internal). From offset `start` to `end` of one iteration, each clamped to 0–1, its easing's window narrowed to them (`Easing.segment`), with the first keyframe exactly at `start` and the last exactly at `end`. The window is split into keyframes:
-  1. A spring is fitted once per spring and duration, as a spline of cubic Bézier curve segments. The ones that overlap its window are cut to it.
+  1. A spring is fitted once per spring and duration, as a spline of cubic Bézier curve segments (`SpringSplineFitter`). The ones that overlap its window are cut to it.
+     - **Knots:** the start, the end, the turning times and the inflection times. Each stretch between two neighbors is halved until its segment follows the spring within `PRECISION`, up to 12 times.
+     - **Segments:** each runs along the spring's slope at both ends and matches its curvature there, so neither the velocity nor the acceleration jumps where two meet (de Boor, Höllig and Sabin's geometric Hermite curves). With `a` the acceleration, `s` the slope, `Δt` and `Δp` the stretch's span and rise, and `h₀`, `h₁` how far each handle reaches in time, the handles meet `(3/2)·a₀·h₀² = Δp − s₀·Δt − (s₁ − s₀)·h₁` and `(3/2)·a₁·h₁² = s₁·Δt − Δp − (s₁ − s₀)·h₀`. One handle is scanned across the span in 256 steps, the other follows from its own condition, and bisection finds where the scanned one's condition holds. Of the pairs with both handles within the span, so the segment stays a CSS easing, the one closest to the spring wins. A stretch at the depth limit without one gets handles a third of its span each.
+     - **Gap:** the largest gap between a segment and the spring is found from 32 samples, each peak among them searched around by golden-section search.
   2. Each curve segment is split where its progress turns back, so each piece only rises or only falls. A scale with only two stops isn't, unless the easing is a spring: its value runs linearly with the progress everywhere, even past the stops, as WAAPI extrapolates between two keyframes.
   3. Each piece is split where it passes a stop, so between two keyframes the value runs linearly with the progress. A keyframe there takes the stop's own value, and a piece's ends take the values there (`NativeEffectScale.valueAt`).
   4. Each piece becomes a native easing, scaled to 0–1. A piece split further, as below, takes its scale's value at the progress where it's split, between its ends':
@@ -1026,7 +1029,7 @@ It compares the result with the definitions' own math, sampled at times that mis
 
 The cases cover single animations through every repeat, entries in sequences, and entries in repeating sequences, through plans whose sequences tests give repeats (`withRepeats`: `repeatCount`, `repeatDelay` and `oscillate`). Easings are cubic Bézier (including overshoot), jump-start and jump-end steps, and springs. Plan, timing, fill, layering and missing-value cases are checked exactly. A builder holding after it ends when the one under its end never shows is checked on `dropCoveredEntries` and `resolveHolds` directly, since no definition lays builders in that order. The tracks themselves are checked on `TracksResolver` directly: groups kept with their own repeats, sequences that don't repeat laid out on the track around them, continuations, the holds of a group's entries, and missing values left as `null`. Missing values are checked through the effects: the value underneath from an entry that runs, one that holds its end, and none, in a track and in a repeating group, and a start whose closest entry before it doesn't hold its end. Repeating sequences in repeating sequences are checked through the effects too: one cut in its repeat delay by an entry over it ending there, and one whose own oscillation a mirrored sequence around it flips on top. The holds WAAPI can't play are checked on hand-made tracks, since the tracks stage never gives them.
 
-`tests/animation.test.ts` covers timings: validation and clamping, telling transition kinds apart, splitting `AnimationTimingOptions`, equal transitions sharing a descriptor, `LeastRecentlyUsedCache`, the `DampedSpring` factories, and staggers. `tests/sequence.test.ts` covers positions (parsing, one offset of each kind in order, and resolving every reference and share), sequence timings, targets, tween stops (their forms, their checks and their ends), and definitions: values checked as they're made, naming, immutability, their entries, and private constructors.
+`tests/animation.test.ts` covers timings: validation and clamping, telling transition kinds apart, splitting `AnimationTimingOptions`, equal transitions sharing a descriptor, `LeastRecentlyUsedCache`, the `DampedSpring` factories, its inflection times in each damping regime, and staggers. `tests/sequence.test.ts` covers positions (parsing, one offset of each kind in order, and resolving every reference and share), sequence timings, targets, tween stops (their forms, their checks and their ends), and definitions: values checked as they're made, naming, immutability, their entries, and private constructors.
 
 The tests run without a DOM, so they stand in for the page's globals: `tests/tracks.test.ts` stubs `CSS` and `getComputedStyle` so every value is taken, a bare number has no unit, and every property's current value is 0.25 ('none' for the values passed through). `tests/play.test.ts` plays definitions on a stand-in DOM and checks the animations' ids and staggered delays, but probes and real elements have no tests yet.
 
