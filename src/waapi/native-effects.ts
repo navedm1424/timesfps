@@ -4,9 +4,9 @@ import type {Tracks} from "../tracks/tracks.ts";
 import type {Seconds} from "../types.ts";
 import {CurrentValueProvider} from "./css-values.ts";
 import {type MissingValuesUnresolvedEntry, resolveMissingValues} from "./missing-values.ts";
-import {type NativeEffect, NativeEffectBuilder} from "./native-effect-builder.ts";
 import {NativeEffectScale, type ScaleStop} from "./native-effect-scale.ts";
-import {ResolvedTrackGroup, ResolvedTrackItem} from "./resolved-track-entries.ts";
+import {type NativeEffect, nativeEffectsOf} from "./native-effect.ts";
+import {ResolvedTrackGroup, ResolvedTrackItem, type ResolvedTrackEntry} from "./resolved-track-entries.ts";
 
 /** Each element's properties, each with its native effects in the order they show over each other in. */
 export type NativeEffects = ByElementAndProperty<NativeEffect[]>;
@@ -23,12 +23,10 @@ export class NativeEffectsResolver {
             const unresolved = track.map(entry => new UnresolvedTrackEntry(entry, nativeEffectScaleFactory));
             const entries = resolveMissingValues(unresolved, () => currentValues.get(property));
             requireOnlyFirstHoldsBefore(entries);
-            return entries.flatMap(entry => new NativeEffectBuilder(entry).build());
+            return entries.flatMap(nativeEffectsOf);
         });
     }
 }
-
-type ResolvedTrackEntry = ResolvedTrackItem | ResolvedTrackGroup;
 
 /** A track entry whose missing values are yet to be resolved; an item's values become a scale through `nativeEffectScaleFactory`. */
 class UnresolvedTrackEntry implements MissingValuesUnresolvedEntry<string, ResolvedTrackEntry> {
@@ -61,7 +59,7 @@ class UnresolvedTrackEntry implements MissingValuesUnresolvedEntry<string, Resol
 
 /** Throws for an entry that holds before while another starts before it: WAAPI would hold it over that one. */
 function requireOnlyFirstHoldsBefore(entries: readonly ResolvedTrackEntry[]): void {
-    const startOf = (entry: ResolvedTrackEntry) => entry.plays(0, 0)[0]!.start;
+    const startOf = (entry: ResolvedTrackEntry) => entry.showsFrom(0);
     const firstStart = Math.min(...entries.map(startOf));
     if (entries.some(entry => entry.holdsBefore && startOf(entry) > firstStart))
         throw new Error("WAAPI holds an effect's start value before it starts only when no effect on its track starts earlier, but one that holds before starts after another. Hold only the first effect before.");

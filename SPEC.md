@@ -670,9 +670,9 @@ Every error has the type of what went wrong:
 | `src/waapi/native-effects.ts` | `NativeEffectsResolver` and the `NativeEffects` it gives: tracks into WAAPI effects, each entry resolved (the internal `UnresolvedTrackEntry`) into a resolved track entry, and the holds WAAPI plays |
 | `src/waapi/missing-values.ts` | `resolveMissingValues`, `MissingValuesUnresolvedEntry` and `MissingValuesResolvedEntry`: the value underneath each missing value of entries laid over each other, as a pure algorithm on those two interfaces |
 | `src/waapi/native-effect-scale.ts` | `NativeEffectScale` and `ScaleStop`: one property's values on one element at offsets of an easing's progress, as CSS text |
-| `src/waapi/resolved-track-entries.ts` | `ResolvedTrackItem` and `ResolvedTrackGroup`: track entries with their missing values resolved, their values at a time, and their iterations as plays, a group's flattened, since WAAPI can't nest repeats |
-| `src/waapi/native-effect-builder.ts` | `NativeEffectBuilder` and `NativeEffect`: a resolved track entry into its effects, natively repeated or laid out in keyframes |
-| `src/waapi/keyframes.ts` | `easingAndKeyframesOf` and `NativeKeyframe`: plays into native keyframes and easings |
+| `src/waapi/resolved-track-entries.ts` | `ResolvedTrackItem` and `ResolvedTrackGroup`, either one a `ResolvedTrackEntry`: track entries with their missing values resolved, their values at a time, where each iteration shows, their flipped versions (`Flip`), an item's iterations (`ItemIteration`) and a group's parts (`GroupPart`) |
+| `src/waapi/native-effect.ts` | `NativeEffect` and `nativeEffectsOf`: a resolved track entry into its effects, natively repeated or laid out in keyframes |
+| `src/waapi/keyframes.ts` | `keyframesOf`, `keyframesWithEffectEasingOf`, `NativeKeyframesBuilder`, `TimedKeyframe` and `NativeKeyframe`: resolved entries into native keyframes and easings |
 | `src/waapi/native-easing.ts` | `NativeEasing` and its CSS form |
 | `src/waapi/spring-fit.ts` | Fitting a spring easing with cubic Bézier segments |
 
@@ -692,8 +692,8 @@ new WAAPIAnimator({scope}).animate(definition)    scope: document.documentElemen
 ├─ 3. Effects      NativeEffectsResolver.resolve(tracks), per track (§5.5)
 │     ├─ a. missing values  resolveMissingValues: each entry, in stacking order, takes the value underneath
 │     │                     each of its missing ones, its values a NativeEffectScale (§5.6)
-│     │                     → (ResolvedTrackItem | ResolvedTrackGroup)[]  (a group's iteration flattened into plays)
-│     └─ b. effects         new NativeEffectBuilder(entry).build() → NativeEffect[]  (repeats as iterations or keyframes,
+│     │                     → (ResolvedTrackItem | ResolvedTrackGroup)[]  (a group's iteration laid out in parts)
+│     └─ b. effects         nativeEffectsOf(entry) → NativeEffect[]  (repeats as iterations or keyframes,
 │                           fills §5.5; keyframes and native easings §5.7)
 │                  = NativeEffects: ByElementAndProperty<NativeEffect[]>
 └─ 4. Play         element.animate(...) per effect
@@ -749,7 +749,7 @@ The reference duration (§2.7.2) stays in the planners: only placing the entries
 
 ### 5.4 Tracks
 
-`TracksResolver` (`src/tracks/tracks.ts`) lays every animation leaf out in time, per target and property. It knows nothing of the engine: tracks hold entries, items and the groups of repeating sequences, whose runs say what happens rather than how a definition asked for it, and the WAAPI side decides how to play them, merging each group into one native effect builder, since it can't nest repeats (§5.5). The tracks stage merges nothing, and leaves missing values as `null`: what shows under an entry at a time depends on how the stage that plays the tracks plays them.
+`TracksResolver` (`src/tracks/tracks.ts`) lays every animation leaf out in time, per target and property. It knows nothing of the engine: tracks hold entries, items and the groups of repeating sequences, whose runs say what happens rather than how a definition asked for it, and the WAAPI side decides how to play them, laying each group's iteration out in parts, since it can't nest repeats (§5.5). The tracks stage merges nothing, and leaves missing values as `null`: what shows under an entry at a time depends on how the stage that plays the tracks plays them.
 
 ```
 new TracksResolver(plan, naming).resolve()
@@ -845,7 +845,7 @@ A `TrackStop` is a value at an offset of an easing's progress: a given value, or
 `NativeEffectsResolver.resolve(tracks)` (`src/waapi/native-effects.ts`) is the whole native effects stage: it takes nothing but the tracks, and reads the page itself. It turns each track into WAAPI effects:
 1. **Missing values:** each entry as an `UnresolvedTrackEntry`, resolved in stacking order (`resolveMissingValues`, below), with the property's current value under them all (`CurrentValueProvider`, §5.6). Each resolves into a `ResolvedTrackItem` or a `ResolvedTrackGroup`.
 2. **Holds:** the ones WAAPI can play are checked (`requireOnlyFirstHoldsBefore`, below).
-3. **Effects:** each resolved entry builds into its effects (`new NativeEffectBuilder(entry).build()`), in the track's order.
+3. **Effects:** each resolved entry becomes its effects (`nativeEffectsOf(entry)`), in the track's order.
 
 **Missing values** (`src/waapi/missing-values.ts`). `resolveMissingValues(entries, valueUnderneath)` is a pure algorithm on two interfaces. It knows nothing of tracks, resolved entries or the form values are kept in:
 
@@ -865,51 +865,53 @@ That's the **value underneath**: what WAAPI shows there, the topmost effect that
 - **A group:** its entries resolve among themselves (`resolveMissingValues`), in its first iteration, with the value underneath the group as their fallback: the entries under it on the track, then the current value. They become a `ResolvedTrackGroup` (`ResolvedTrackGroup.of`).
 - **A continuation** is an entry like any other: its missing values come from what's under it on the track, whatever its copy in the group takes.
 
-**Resolved entries** (`src/waapi/resolved-track-entries.ts`). Both implement `MissingValuesResolvedEntry<string>`, and have their track entry's fields but `type`: its name, run, `end` and holds. A **play** is a `ResolvedTrackItem` that plays once, without holds: one iteration of an item, or a part of one. Times are after the outermost definition starts.
+**Resolved entries** (`src/waapi/resolved-track-entries.ts`). A `ResolvedTrackEntry` is a `ResolvedTrackItem` or a `ResolvedTrackGroup`. Both implement `MissingValuesResolvedEntry<string>`, and have their track entry's fields but `type`: its name, run, `end` and holds. Times are after the outermost definition starts.
 
 | Part | What it does |
 |---|---|
 | `ResolvedTrackItem.of(item, scale)` | The item, with its values as `scale` in place of its stops, and its `easing` |
-| `ResolvedTrackGroup.of(group, entries)` | The group, with its entries resolved, its first iteration flattened into plays (below). It throws without entries, for an entry that holds before, and for one that repeats forever |
+| `ResolvedTrackGroup.of(group, entries)` | The group, with its entries resolved, its first iteration laid out in parts (below). It throws without entries, for an entry that holds before, and for one that repeats forever |
 | `ends` | Whether it ends: it doesn't when it repeats forever |
-| `valueAt(time)` | Before it starts, its start value when it holds before; from its end on, its end value when it holds after; `undefined` otherwise. In between, `clampedValueAt(time)`. A group starts where what plays in its first iteration does |
-| `clampedValueAt(time)` | Its value at `time` as though it held before and after: its iteration's then, at its scale's value at its easing's progress there. A repeat delay, and the time before what plays in a group's iteration starts, show the end value of the iteration before |
-| `plays(first, last)` | Its iterations from `first` to `last` as plays, one after another, each one's end value held until the next starts (`joined`). An item's iteration is one play, every other one of an oscillation flipped; a group's is its first iteration's plays, moved to where the iteration starts, and every other one of an oscillation back to front, each play flipped and moved to the mirror image of its time in the iteration |
+| `valueAt(time)` | Before it starts, its start value when it holds before; from its end on, its end value when it holds after; `undefined` otherwise. In between, `clampedValueAt(time)`. A group starts where what shows in its first iteration does |
+| `clampedValueAt(time)` | Its value at `time` as though it held before and after. An item's: its iteration's then, at its scale's value at its easing's progress there, its end value held through the repeat delay after it. A group's: its iteration's part's there, through the part's entry; the time before what shows in a group's iteration starts shows the end value of the iteration before |
+| `showsFrom(index)`, `showsUntil(index)` | When what shows in its iteration at `index` starts and stops showing: an item's iteration's start and end; a group's first and last part's. They throw for iterations it doesn't have: anything but whole ones from 0 to its repeat count (`requireIteration`) |
+| `flipped(flip)` | The same entry flipped by `flip` as a whole (below) |
 | `startValue`, `endValue` | An item's: the value its first iteration starts on, and its last ends on. `endValue` throws for one that never ends |
-| `moveTo(start)` | A play's: the same play from `start` |
-| `trim(start, end)` | A play's: what of it runs from `start` to `end`, its easing's window narrowed to that (`Easing.segment`); its scale stays. A jump stays when it's from `start` up to, but not at, `end` |
-| `flip(oscillate)` | A play's: the same play, in the same time, with what `oscillate` flips flipped. Flipping its `'time'` runs its easing backwards (`Easing.reverse`). Flipping its `'values'` flips its scale and runs it through the mirror image of its easing's window, from 1 minus its end to 1 minus its start, forwards: at a fraction `x` of an iteration, it reads `1 − p(1 − x)`, so its values run from end to start, however it's trimmed |
-| `holdEnd(until)` | A play's: its end value held from its end until `until`, a play through a linear easing of a scale held at its end progress (`NativeEffectScale.heldAt`); `undefined` when there's no time to hold it |
+| `iteration(index)` | An item's: its iteration at `index`, flipped as it plays (`ItemIteration`): when it starts, its scale and its easing. Flipping its `'time'` runs its easing backwards (`Easing.reverse`). Flipping its `'values'` flips its scale and runs it through the mirror image of its easing's window, from 1 minus its end to 1 minus its start, forwards (`mirroredWindowOf`): at a fraction `x` of an iteration, it reads `1 − p(1 − x)`, so its values run from end to start. `'both'` does both. An item flips its scale once, the first time an iteration asks for it |
+| `partsIn(index)` | A group's: what shows in its iteration at `index`, in time order (`GroupPart`s): its first iteration's parts, moved to where the iteration starts and flipped as it plays (below) |
 
-`moveTo`, `trim`, `flip` and `holdEnd` throw for an item that repeats or holds, saying to take its plays first.
+**Parts of a group** (`ResolvedTrackGroup.of`). WAAPI can't nest repeats, so a group lays out what shows in its first iteration as parts. A **part** (`GroupPart`) is an entry shown from `start` to `end` in the group's time, which is the entry's own plus `shift`:
+1. Each entry shows from where it starts showing to where it stops (`showsFrom(0)`, `showsUntil(repeatCount)`).
+2. Laid, after the first, against the parts so far, in stacking order:
+    - **Starts before they end** (a shared start included): it replaces what they show while it shows (`overlay`). A part it cuts (`clipped`) keeps its entry and shift, and only shows less of it. A part without duration stays when it's from the cut's start up to, but not at, its end.
+    - **Starts at or after their end:** it follows them.
+3. Each part lasts until the next one starts, holding what its entry shows at its end, as the holds the tracks stage gives its entries say. A gap belongs to the part before it, so a flipped iteration mirrors it with that part.
 
-**Flattening a group** (`ResolvedTrackGroup.of`). WAAPI can't nest repeats, so a group plays its entries in one iteration:
-1. Each entry's iterations, one after another (`plays(0, repeatCount)`), a group in it flattened first, as it resolved.
-2. Laid, after the first, against the plays so far, in stacking order:
-    - **Starts before they end** (a shared start included): it replaces their plays while it lasts (`overlay`). A play it trims (`trimmed`, `trim`) keeps its scale, and only its easing's window narrows, so its values are the ones it had there.
-    - **Starts at or after their end:** it follows, with their end value held until then (`joined`), as the holds the tracks stage gives its entries say.
+**Flips** (`Flip`): `'time'`, `'values'`, or `'both'` at once. Flipping by one and then another composes them (`composedFlip`): what both flip cancels out. Flipping time or values runs what it flips back to front, and flipping both turns it back again (`reversesOrder`).
+- **A flipped entry** (`flipped(flip)`) runs over the same time. Each of its iterations is flipped by `flip` too, on top of its own, every other one of an oscillation. When `flip` reverses order, its iteration at `index` plays what the one at the same index from its end did, so it takes that one's own flip.
+- **A group's flipped iteration** shows its first iteration's parts, each part's entry flipped as a whole. When the flip reverses order, each part moves to its mirror image within the iteration and shows the mirror image of what it showed of its entry, in reverse order. A group works its first iteration's flipped parts out once for each flip.
 
 **Holds it plays.** An entry's hold before would show over every effect under it that starts earlier, and playing it only once those end would take merging them. So the resolver throws for an entry that holds before and starts after another (`requireOnlyFirstHoldsBefore`), and `ResolvedTrackGroup.of` for an entry of a group that holds before. The tracks stage gives neither.
 
-**Native effect builders** (`src/waapi/native-effect-builder.ts`). `new NativeEffectBuilder(entry).build()` gives a resolved entry's effects (native layout, below), each one a stretch of its iterations (`stretch(first, last, {holdsUntilNext})`): its plays from `first` to `last`, from where the first one starts to where the last one ends. With `holdsUntilNext`, the last one's end value is held too, until the iteration after it would start. It throws for iterations the entry doesn't have.
+**Native effects** (`src/waapi/native-effect.ts`). `nativeEffectsOf(entry)` gives a resolved entry's effects (native layout, below), each one playing its iterations from `first` to `last` (`timingAndKeyframesOf(entry, first, last, {holdsUntilNext})`): the effect's delay is where the first one starts showing, and its duration runs to where the last one stops (`showsFrom`, `showsUntil`). With `holdsUntilNext`, the last one's end value is held too, until the iteration after it starts showing, so a WAAPI iteration lasts exactly its period, or two for a pair.
 
-**Native layout** (`build`). For an entry whose iteration's plays go from `a` to `b`, in iterations of `L` with a repeat delay `d`, the period is `P = L + d`:
+**Native layout** (`nativeEffectsOf`). For an entry whose iteration shows from `a` to `b`, in iterations of `L` with a repeat delay `d`, the period is `P = L + d`:
 
 | Case | Effects |
 |---|---|
 | No repeat | the iteration |
-| No repeat delay, not oscillating in values, the iteration fills it | the iteration × playCount, `alternate` when it oscillates in time |
+| No repeat delay, not oscillating in values, what it shows takes the whole iteration | the iteration × iterationCount, `alternate` when it oscillates in time |
 | Not oscillating | [iteration + hold to `a + P`] × repeatCount, then the last iteration on its own; × ∞ alone when infinite |
 | Oscillating, infinite | [iteration + hold, flipped + hold] × ∞ |
-| Oscillating, odd play count | [iteration + hold, flipped + hold] × repeatCount/2, then the last iteration on its own |
-| Oscillating, two plays | [iteration + hold, flipped] on its own |
-| Oscillating, even play count | [iteration + hold, flipped + hold] × (repeatCount−1)/2, then [iteration + hold, flipped] on its own |
+| Oscillating, odd iteration count | [iteration + hold, flipped + hold] × repeatCount/2, then the last iteration on its own |
+| Oscillating, two iterations | [iteration + hold, flipped] on its own |
+| Oscillating, even iteration count | [iteration + hold, flipped + hold] × (repeatCount−1)/2, then [iteration + hold, flipped] on its own |
 
-The last iteration never ends with a hold. The holds between iterations, `[endHold + repeatDelay + startHold]`, are in the keyframes (`stretch` with `holdsUntilNext`). Each effect starts where its first iteration does, after the outermost definition starts.
+WAAPI's iterations repeat the same keyframes back to back and can only flip their time, which is why only the second case repeats the iteration as it is. In the others, each WAAPI iteration also lays out the hold until the next iteration and, in an oscillation, the flipped iteration after it with its own hold. Repeating that up to the entry's end would hold past it, so the last iteration, or the last pair, is an effect of its own: the last iteration never ends with a hold. The holds between iterations, `[endHold + repeatDelay + startHold]`, are in the keyframes (`holdsUntilNext`). Each effect starts where its first iteration does, after the outermost definition starts.
 
 **Fills.** The first effect of an entry that holds before fills backwards, and every effect of one that holds after fills forwards.
 
-**Iterations without duration.** An iteration of 0 seconds is a play that starts and ends at the same time. Inside a longer effect, it's two keyframes at the same offset, its start values and then its end values, so the track jumps. An effect of 0 seconds has two keyframes: the start values at 0 and the end values at 1. WAAPI shows the start values before it, if it fills backwards, and the end values from its start time on.
+**Iterations without duration.** An iteration of 0 seconds starts and ends at the same time. Inside a longer effect, it's two keyframes at the same offset, its start values and then its end values, so the track jumps. An effect of 0 seconds has two keyframes: the start values at 0 and the end values at 1. WAAPI shows the start values before it, if it fills backwards, and the end values from its start time on.
 
 **Order.** Effects are created in their track's order, each entry's in order, and WAAPI shows later-created effects over earlier ones.
 
@@ -937,20 +939,32 @@ Each syntax has two probes with different initial values. A value that the synta
 
 ### 5.7 Effects: keyframes and easings
 
-`NativeEffectBuilder.build` gives each effect its easing and keyframes through `easingAndKeyframesOf(plays, start, duration)` (`src/waapi/keyframes.ts`), each play's times as offsets of the effect, and each keyframe's value its scale's, as CSS text (§5.6).
+`nativeEffectsOf` gives each effect its easing and keyframes from `src/waapi/keyframes.ts`, each keyframe's value its scale's, as CSS text (§5.6).
 
-- **On the effect.** If the effect is a single play covering its whole duration, with a whole, forward, non-spring easing and stops within 0–1 (`playEasedOnEffectOf`), the easing goes on the effect and its scale's stops become linear keyframes at their progress. Native iterations with `alternate` keep it there.
-- **In the keyframes.** Otherwise the effect easing is linear and each play's easing, over its window, is split into keyframes:
+- **On the effect.** If the effect plays one whole iteration of an item with duration, without a hold, through a whole, forward, non-spring easing and stops within 0–1 (`keyframesWithEffectEasingOf`), the easing goes on the effect and its scale's stops become linear keyframes at their progress. Native iterations with `alternate` keep it there.
+- **In the keyframes.** Otherwise the effect easing is linear, and its keyframes are the entry's from where its first iteration starts showing to where its last stops (`keyframesOf`), through a `NativeKeyframesBuilder`.
+
+**Keyframes of an entry** (`keyframesOf(entry, start, end)`, by default an iteration long, from its start). They're `TimedKeyframe`s, at times after the outermost definition starts, so each becomes an offset of its effect only once, when the builder builds it. They cover the whole range, as though the entry held what it shows first before it and what it shows last after it:
+- **An item:** what of each of its iterations runs in the range, through that iteration's keyframes, its easing and scale flipped as it plays (`ItemIteration`). The offsets where the range cuts an iteration are worked out from the times once, and an offset within `1e-9` of the iteration's start or end is exactly 0 or 1 (`snappedToEnds`); the first and last keyframes of each iteration land exactly on the times the range gives. A repeat delay holds the value before it.
+- **An item without duration:** a jump, its start value and then its end value at the same time, when that's within the range, ends included, so a jump that ends what an effect shows is in it.
+- **A group:** what of each part of each of its iterations shows in the range (`partsIn`), through the part's entry's keyframes, at its own times plus the part's shift. A part without duration shows anywhere within the range, ends included.
+- **Iterations:** those around the range (`iterationIndicesAround`), with one more each side, since rounding may land a time in the next; the ones that don't run in the range add nothing.
+
+**Keyframes of an iteration** (`iterationKeyframesOf(scale, easing, start, end)`, internal). From offset `start` to `end` of one iteration, each clamped to 0–1, its easing's window narrowed to them (`Easing.segment`), with the first keyframe exactly at `start` and the last exactly at `end`. The window is split into keyframes:
   1. A spring is fitted once per spring and duration, as a spline of cubic Bézier curve segments. The ones that overlap its window are cut to it.
-  2. Each curve segment is split where its progress turns back, so each piece only rises or only falls. A play with only two stops isn't, unless it's a spring: its value runs linearly with the progress everywhere, even past the stops, as WAAPI extrapolates between two keyframes.
+  2. Each curve segment is split where its progress turns back, so each piece only rises or only falls. A scale with only two stops isn't, unless the easing is a spring: its value runs linearly with the progress everywhere, even past the stops, as WAAPI extrapolates between two keyframes.
   3. Each piece is split where it passes a stop, so between two keyframes the value runs linearly with the progress. A keyframe there takes the stop's own value, and a piece's ends take the values there (`NativeEffectScale.valueAt`).
   4. Each piece becomes a native easing, scaled to 0–1. A piece split further, as below, takes its scale's value at the progress where it's split, between its ends':
      - **Cubic Bézier:** the window is cut out of the curve and stretched. If stretching would push a handle outside the 0–1 time range, it's split once more at the inflection of x. Reversed windows reverse the definition.
      - **Steps:** a whole forward window from 0 to 1 stays a native `steps()`. Any other window becomes a `linear()` whose levels jump at the step positions, so steps never add keyframes.
      - **Linear:** linear.
-- **A jump**, a play without duration, is two keyframes at the same offset, its start value and then its end value, so the track jumps.
-- **Keyframe easings** lead to the next keyframe, as WAAPI's do. A keyframe without one is linear, and the last keyframe has none.
-- **Offsets** are clamped to 0–1 and kept in order, because rounding can push them out and WAAPI rejects that.
+
+**The builder** (`NativeKeyframesBuilder`) collects keyframes in time order:
+- `add(keyframes)`: a gap before them holds the last value until they start, and a first one with the last one's time and value takes its place, so where two parts or pieces meet is one keyframe, unless the value jumps there (`addJoined`, which an iteration's pieces join by too). It throws for keyframes that come before the last one.
+- `holdUntil(time)`: holds the last value until then.
+- `build()`: the effect's delay at the first keyframe, its duration to the last, and each keyframe at its offset of it, clamped to 0–1 and kept in order, because rounding can push them out and WAAPI rejects that. An effect of 0 seconds has two keyframes: the first value at 0 and the last at 1. It throws without keyframes.
+
+**Keyframe easings** lead to the next keyframe, as WAAPI's do. A keyframe without one is linear, and the last keyframe has none.
 
 ### 5.8 Play
 
@@ -983,11 +997,13 @@ For each target, property and effect, in order, the adapter calls `element.anima
 | Track runs named by entry path | Definitions are reusable, so identity is the place in the tree, not the object |
 | Values resolved per target, through probes | Relative units depend on the element; probes are untouched by animations and give absolute values |
 | Values resolved after the tracks, which leave missing ones as `null` | Current values and numbers depend on the element, only interpolation needs numbers, and what shows under an entry depends on how the stage that plays the tracks plays them |
-| Trimming narrows a play's easing's window, and keeps its scale | The easing keeps its progress, so every stop the trimmed easing still reaches stays where it was, and splitting is left to the stage that needs it |
+| A cut iteration narrows its easing's window, and keeps its scale | The easing keeps its progress, so every stop the narrowed easing still reaches stays where it was |
+| Keyframes stay at times until the effect is built, and an iteration's range is in its own offsets | Each keyframe becomes an offset of its effect once, so parts meet at the same number and merge exactly; times work for items without duration, and offsets that land on an iteration's ends are exactly 0 and 1, which keeps whole easings whole |
+| A flipped group's entries are flipped versions of them | Their values at a time and their keyframes come from the same flipped iterations, with no flip carried alongside them |
 | Tracks are engine-agnostic | They describe repeats as what happens, not how a definition asked for it: runs with a repeat count, a repeat delay and what an oscillation flips, and holds before and after, whatever renders them. The WAAPI side decides what it repeats natively and what it lays out in keyframes |
 | Constructors validate and clamp | Every way of making a definition is checked, not only the factories |
 | Tracks per target and property | WAAPI stacks effects per property, and units differ between entries |
-| Overlapping entries layer, stacked by start, and only a repeating sequence's entries stay together, as a group | WAAPI already shows the earlier effect again, from where it is, once the later one ends. A repeat plays everything in it again together, which only one effect can, so the WAAPI side flattens a group into one iteration of plays |
+| Overlapping entries layer, stacked by start, and only a repeating sequence's entries stay together, as a group | WAAPI already shows the earlier effect again, from where it is, once the later one ends. A repeat plays everything in it again together, which only one effect can, so the WAAPI side lays a group's iteration out in parts, which it plays in each of its iterations |
 | The tracks stage keeps repeating sequences as groups, and flattens nothing | Flattening only serves an engine that can't nest repeats; an engine that can plays the groups as they are |
 | A missing value takes the value underneath it: the topmost of the entries under it with a value there, running or held, or else the current value | It's what WAAPI shows there, the topmost effect that's running or filling. Values only ever come from below, so entries resolve in stacking order, each from ones already resolved, with no cycles and nothing deferred |
 | An entry after one never gives it a value | Its missing end is what's underneath it, the same rule as its start; ending where the next one starts takes giving that value |
@@ -1008,7 +1024,7 @@ For each target, property and effect, in order, the adapter calls `element.anima
 
 It compares the result with the definitions' own math, sampled at times that miss round numbers, where steps and repeats jump. The definitions' math is: each iteration through the stops and easing, holds through repeat delays, `reverse` as time reversal, and `mirror` as `1 − progress` with the easing running forwards. Its interpolation of stops is `NumericStops` (`tests/numeric-stops.ts`), kept apart from the library's own.
 
-The cases cover single animations through every repeat, entries in sequences, and entries in repeating sequences, through plans whose sequences tests give repeats (`withRepeats`: `repeatCount`, `repeatDelay` and `oscillate`). Easings are cubic Bézier (including overshoot), jump-start and jump-end steps, and springs. Plan, timing, fill, layering and missing-value cases are checked exactly. A builder holding after it ends when the one under its end never shows is checked on `dropCoveredEntries` and `resolveHolds` directly, since no definition lays builders in that order. The tracks themselves are checked on `TracksResolver` directly: groups kept with their own repeats, sequences that don't repeat laid out on the track around them, continuations, the holds of a group's entries, and missing values left as `null`. Missing values are checked through the effects: the value underneath from an entry that runs, one that holds its end, and none, in a track and in a repeating group, and a start whose closest entry before it doesn't hold its end. The holds WAAPI can't play are checked on hand-made tracks, since the tracks stage never gives them.
+The cases cover single animations through every repeat, entries in sequences, and entries in repeating sequences, through plans whose sequences tests give repeats (`withRepeats`: `repeatCount`, `repeatDelay` and `oscillate`). Easings are cubic Bézier (including overshoot), jump-start and jump-end steps, and springs. Plan, timing, fill, layering and missing-value cases are checked exactly. A builder holding after it ends when the one under its end never shows is checked on `dropCoveredEntries` and `resolveHolds` directly, since no definition lays builders in that order. The tracks themselves are checked on `TracksResolver` directly: groups kept with their own repeats, sequences that don't repeat laid out on the track around them, continuations, the holds of a group's entries, and missing values left as `null`. Missing values are checked through the effects: the value underneath from an entry that runs, one that holds its end, and none, in a track and in a repeating group, and a start whose closest entry before it doesn't hold its end. Repeating sequences in repeating sequences are checked through the effects too: one cut in its repeat delay by an entry over it ending there, and one whose own oscillation a mirrored sequence around it flips on top. The holds WAAPI can't play are checked on hand-made tracks, since the tracks stage never gives them.
 
 `tests/animation.test.ts` covers timings: validation and clamping, telling transition kinds apart, splitting `AnimationTimingOptions`, equal transitions sharing a descriptor, `LeastRecentlyUsedCache`, the `DampedSpring` factories, and staggers. `tests/sequence.test.ts` covers positions (parsing, one offset of each kind in order, and resolving every reference and share), sequence timings, targets, tween stops (their forms, their checks and their ends), and definitions: values checked as they're made, naming, immutability, their entries, and private constructors.
 

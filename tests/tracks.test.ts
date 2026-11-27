@@ -14,7 +14,7 @@ import type {Seconds} from "../src/types.ts";
 import {lerp} from "../src/utils/math.ts";
 import {sortedEntriesOf} from "../src/utils/records.ts";
 import type {NativeKeyframe} from "../src/waapi/keyframes.ts";
-import type {NativeEffect} from "../src/waapi/native-effect-builder.ts";
+import type {NativeEffect} from "../src/waapi/native-effect.ts";
 import {cssEasingOf, type NativeEasing} from "../src/waapi/native-easing.ts";
 import {naming, type EntryPath} from "../src/naming.ts";
 import {TrackItemBuilder} from "../src/tracks/track-entry-builder.ts";
@@ -660,6 +660,38 @@ describe("NativeEffectsResolver repeating sequences", () => {
             .build();
         const effects = effectsOf(SequenceTiming.builder().add(s, 's').build(), {s: {repeatCount: 1, oscillate: 'values'}}, {'s>a': line, 's>b': {x: {0: 5, 1: 6}}});
         expect(sample(effects, [0.5, 2, 3, 3.75, 4.5, 6])).toEqual(closeTo([[0.5, 5.5, 5.5, 1, 0.5, 0]])[0]);
+    });
+
+    it("shows what a repeating sequence in a repeating sequence holds in its repeat delay, once an entry over it ends there", () => {
+        const inner = SequenceTiming.builder().add(AnimationTiming.of({duration: 1}), 'a', 0).build();
+        const s = SequenceTiming.builder()
+            .add(inner, 'i', 0)
+            .add(AnimationTiming.of({duration: 1}), 'b', 0.5)
+            .add(AnimationTiming.of({duration: 0.5}), 'c', 3)
+            .build();
+        const effects = effectsOf(
+            SequenceTiming.builder().add(s, 's').build(),
+            {'s': {repeatCount: 1}, 's>i': {repeatCount: 1, repeatDelay: 1}},
+            {'s>i>a': line, 's>b': {x: {0: 5, 1: 6}}, 's>c': {x: {0: 7, 1: 8}}}
+        );
+        expect(sample(effects, [1, 1.75, 2.5, 3.25, 5.25])).toEqual(closeTo([[5.5, 1, 0.5, 7.5, 1]])[0]);
+    });
+
+    it("flips what a repeating sequence in a mirrored sequence flips on top of its own oscillation", () => {
+        const p = (x: number) => AnimationTiming.of({duration: 1, easing: 'easeIn'}).easing.progressAt(x);
+        const inner = SequenceTiming.builder().add(AnimationTiming.of({duration: 1, easing: 'easeIn'}), 'a', 0).build();
+        const s = SequenceTiming.builder()
+            .add(inner, 'i', 0)
+            .add(AnimationTiming.of({duration: 0.5}), 'c', 2)
+            .build();
+        const effects = effectsOf(
+            SequenceTiming.builder().add(s, 's').build(),
+            {'s': {repeatCount: 1, oscillate: 'values'}, 's>i': {repeatCount: 1, oscillate: 'values'}},
+            {'s>i>a': line, 's>c': {x: {0: 5, 1: 6}}}
+        );
+        // The second iteration plays the first back to front, each part from its end values to its start ones: the inner sequence's flipped iteration comes back unflipped.
+        expect(sample(effects, [0.4, 1.25, 2.25, 2.75, 3.25, 4.25]))
+            .toEqual([p(0.4), 1 - p(0.25), 5.5, 5.5, p(0.25), 1 - p(0.25)].map(value => expect.closeTo(value, 6)));
     });
 
     it("puts an entry in a repeating sequence over the one under it while it runs, and shows that one again once it ends, in every iteration", () => {
