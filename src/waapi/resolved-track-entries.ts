@@ -2,13 +2,13 @@ import type {Easing} from "../easing.ts";
 import type {Oscillation} from "../playback-options.ts";
 import {repeatsForever, type TrackEntry, type TrackGroup, type TrackItem} from "../tracks/track-entries.ts";
 import type {Progress, Seconds} from "../types.ts";
-import {clamp, invLerp} from "../utils/math.ts";
 import {getOrInsertComputed} from "../utils/collections.ts";
+import {clamp, invLerp} from "../utils/math.ts";
+import {flippedForIteration, iterationIndexAt, iterationStartOf, showsFrom} from "./entry-iterations.ts";
+import {composedFlip, type Flip, flipsTime, flipsValues, reversesOrder} from "./flips.ts";
+import {type GroupPart, groupPartsOf} from "./group-layout.ts";
 import type {MissingValuesResolvedEntry} from "./missing-values.ts";
 import type {NativeEffectScale} from "./native-effect-scale.ts";
-
-/** What a flip flips: time, values, or both at once. */
-export type Flip = Oscillation | 'both';
 
 /** A track item's run, name and holds, with its values as a scale in place of its stops. */
 type ResolvedTrackItemFields = Omit<TrackItem, 'type' | 'stops'> & { scale: NativeEffectScale };
@@ -19,23 +19,11 @@ type ResolvedTrackGroupFields = Omit<TrackGroup, 'type' | 'entries'>;
 /** A track entry with its missing values resolved: an item or a group. */
 export type ResolvedTrackEntry = ResolvedTrackItem | ResolvedTrackGroup;
 
-/** One iteration of an item, flipped as it plays: when it starts, and its values through its easing. */
-export interface ItemIteration {
-    start: Seconds;
-    scale: NativeEffectScale;
-    easing: Easing;
-}
-
 /**
- * An entry in a group's iteration, shown from `start` to `end` in the group's time, which is the entry's own plus `shift`.
- * Where it shows past the entry's run, it holds what the entry shows at its nearer end.
+ * The key of an entry's method that gives it moved later. Moving isn't part of an entry's contract, but a flipped group moves its entries to their mirror images,
+ * so only this module, which keeps the key, can call it.
  */
-export interface GroupPart {
-    entry: ResolvedTrackEntry;
-    start: Seconds;
-    end: Seconds;
-    shift: Seconds;
-}
+const moved = Symbol('moved');
 
 /**
  * A track item with its missing values resolved: its run through its scale, by its easing, or a flipped version of one.
@@ -48,22 +36,43 @@ export class ResolvedTrackItem implements MissingValuesResolvedEntry<string> {
     declare readonly repeatCount: number;
     declare readonly repeatDelay: Seconds;
     declare readonly oscillate?: Oscillation;
-    declare readonly easing: Easing;
-    declare readonly scale: NativeEffectScale;
     declare readonly holdsBefore: boolean;
     declare readonly holdsAfter: boolean;
+    /** Its values; from its end to its start when it's flipped by values. */
+    readonly scale: NativeEffectScale;
+    /**
+     * Its easing as it plays, flipped: backwards when it's flipped by time, and through the mirror image of its window when it's flipped by values,
+     * so it runs forwards from the end values to the start ones.
+     */
+    readonly easing: Easing;
+    /** None: what it shows takes the whole of its iteration. */
+    readonly startGap = 0;
+    /** None: what it shows takes the whole of its iteration. */
+    readonly endGap = 0;
 
-    /** Its scale from its end to its start, once a values-flipped iteration asks for it. */
-    private valuesFlippedScale?: NativeEffectScale;
-
-    /** `runFlip` is what it's flipped by as a whole; none for the item as it is. */
-    private constructor(private readonly fields: ResolvedTrackItemFields, private readonly runFlip?: Flip) {
+    /**
+     * `runFlip` is what it's flipped by as a whole, none for the item as it is. `versions` are its versions by what each is flipped by,
+     * shared among them, so each is made once.
+     */
+    private constructor(
+        private readonly fields: ResolvedTrackItemFields,
+        private readonly runFlip: Flip | undefined,
+        private readonly versions: Map<Flip | undefined, ResolvedTrackItem>
+    ) {
         Object.assign(this, fields);
+        this.scale = flipsValues(runFlip) ? fields.scale.flip() : fields.scale;
+        this.easing = flippedEasingOf(fields.easing, runFlip);
     }
 
     /** The item, with its values as `scale`. */
     static of({type: _, stops: __, ...fields}: TrackItem, scale: NativeEffectScale): ResolvedTrackItem {
-        return new ResolvedTrackItem({...fields, scale});
+        return ResolvedTrackItem.withOwnVersions({...fields, scale}, undefined);
+    }
+
+    /** The item with `fields`, flipped by `runFlip` as a whole, as the first of its versions. */
+    private static withOwnVersions(fields: ResolvedTrackItemFields, runFlip: Flip | undefined): ResolvedTrackItem {
+        const versions = new Map<Flip | undefined, ResolvedTrackItem>();
+        return getOrInsertComputed(versions, runFlip, () => new ResolvedTrackItem(fields, runFlip, versions));
     }
 
     /** Whether it ends: it doesn't when it repeats forever. */
@@ -73,7 +82,7 @@ export class ResolvedTrackItem implements MissingValuesResolvedEntry<string> {
 
     /** The value its first iteration starts on. */
     get startValue(): string {
-        const {scale, easing} = this.iteration(0);
+        const {scale, easing} = flippedForIteration<ResolvedTrackItem>(this, 0, this.runFlip);
         return scale.valueAt(easing.startProgress);
     }
 
@@ -81,7 +90,7 @@ export class ResolvedTrackItem implements MissingValuesResolvedEntry<string> {
     get endValue(): string {
         if (!this.ends)
             throw new Error("A resolved track item that repeats forever never ends, so it has no end value. Check `ends` first.");
-        const {scale, easing} = this.iteration(this.repeatCount);
+        const {scale, easing} = flippedForIteration<ResolvedTrackItem>(this, this.repeatCount, this.runFlip);
         return scale.valueAt(easing.endProgress);
     }
 
@@ -92,37 +101,28 @@ export class ResolvedTrackItem implements MissingValuesResolvedEntry<string> {
 
     /** Its value at `time` as though it held before and after: its iteration's then, held through the repeat delay after it. */
     clampedValueAt(time: Seconds): string {
-        const {start, scale, easing} = this.iteration(iterationIndexAt(this, time));
-        return scale.valueAt(progressAt(easing, time - start, this.iterationDuration));
+        const index = iterationIndexAt(this, time);
+        const {scale, easing} = flippedForIteration<ResolvedTrackItem>(this, index, this.runFlip);
+        return scale.valueAt(progressAt(easing, time - iterationStartOf(this, index), this.iterationDuration));
     }
 
-    /** When its iteration at `index` starts showing: when it starts. Throws for iterations it doesn't have. */
-    showsFrom(index: number): Seconds {
-        requireIteration(this, index);
-        return iterationStartOf(this, index);
-    }
-
-    /** When its iteration at `index` stops showing: when it ends. Throws for iterations it doesn't have. */
-    showsUntil(index: number): Seconds {
-        return this.showsFrom(index) + this.iterationDuration;
-    }
-
-    /** The same item flipped by `flip` as a whole: each iteration flipped by it on top of its own, in reverse order when the flip reverses order. */
+    /**
+     * The same item flipped by `flip` as a whole, over the same time: each iteration flipped by it on top of its own,
+     * in reverse order when the flip reverses order.
+     */
     flipped(flip: Flip): ResolvedTrackItem {
-        return new ResolvedTrackItem(this.fields, composedFlip(this.runFlip, flip));
+        const runFlip = composedFlip(this.runFlip, flip);
+        return getOrInsertComputed(this.versions, runFlip, () => new ResolvedTrackItem(this.fields, runFlip, this.versions));
     }
 
-    /** Its iteration at `index`, flipped as it plays. Throws for iterations it doesn't have. */
-    iteration(index: number): ItemIteration {
-        const start = this.showsFrom(index);
-        const flip = iterationFlipOf(this, index, this.runFlip);
-        const scale = flipsValues(flip) ? this.valuesFlippedScale ??= this.scale.flip() : this.scale;
-        return {start, scale, easing: flippedEasingOf(this.easing, flip)};
+    /** The same item moved `by` later. */
+    [moved](by: Seconds): ResolvedTrackItem {
+        return ResolvedTrackItem.withOwnVersions(movedFieldsOf(this.fields, by), this.runFlip);
     }
 }
 
 /**
- * A repeating sequence's part of a track, with its entries' missing values resolved: its run, and the parts of its first iteration,
+ * A repeating sequence's part of a track, with its entries' missing values resolved: its run, and the entries in its first iteration,
  * which each of its iterations shows, every other one of an oscillation flipped; or a flipped version of one.
  */
 export class ResolvedTrackGroup implements MissingValuesResolvedEntry<string> {
@@ -135,24 +135,37 @@ export class ResolvedTrackGroup implements MissingValuesResolvedEntry<string> {
     declare readonly oscillate?: Oscillation;
     declare readonly holdsBefore: boolean;
     declare readonly holdsAfter: boolean;
+    /**
+     * The entries in its first iteration, in the order they show over each other in, each flipped as the group is.
+     * When it's flipped back to front, each one runs at its mirror image within the iteration.
+     */
+    readonly entries: readonly ResolvedTrackEntry[];
+    /** How long its first iteration shows nothing before its entries do. */
+    readonly startGap: Seconds;
+    /** How long its first iteration shows nothing after its entries do. */
+    readonly endGap: Seconds;
 
-    /** Its first iteration's parts by each flip they're asked for in, once they are. */
-    private readonly flippedFirstParts = new Map<Flip, readonly GroupPart[]>();
-
-    /** `firstParts` are its first iteration's, in time order, each until the next starts; `runFlip` is what it's flipped by as a whole, none for the group as it is. */
-    private constructor(
-        private readonly fields: ResolvedTrackGroupFields,
-        private readonly firstParts: readonly GroupPart[],
-        private readonly runFlip?: Flip
-    ) {
-        Object.assign(this, fields);
-    }
+    /** What shows in its first iteration, in time order. */
+    private readonly parts: readonly GroupPart<ResolvedTrackEntry>[];
 
     /**
-     * The group, with its entries resolved: its first iteration shows each entry from where it starts showing to where it stops, laid over each other in stacking order.
-     * One that starts within the ones before it replaces them while it shows; one that starts where they end, or later, follows them,
-     * the last of them held until it starts. Throws without entries, or when one of them holds before or repeats forever.
+     * `unflippedEntries` are its first iteration's as the group is resolved, and `runFlip` what it's flipped by as a whole, none for the group as it is.
+     * `versions` are its versions by what each is flipped by, shared among them, so each is made once.
      */
+    private constructor(
+        private readonly fields: ResolvedTrackGroupFields,
+        private readonly unflippedEntries: readonly ResolvedTrackEntry[],
+        private readonly runFlip: Flip | undefined,
+        private readonly versions: Map<Flip | undefined, ResolvedTrackGroup>
+    ) {
+        Object.assign(this, fields);
+        this.entries = runFlip ? unflippedEntries.map(entry => this.flippedEntryOf(entry, runFlip)) : unflippedEntries;
+        this.parts = groupPartsOf(this.entries, runFlip);
+        this.startGap = this.parts[0]!.start - this.start;
+        this.endGap = this.start + this.iterationDuration - this.parts.at(-1)!.end;
+    }
+
+    /** The group, with its entries resolved. Throws without entries, or when one of them holds before or repeats forever. */
     static of({type: _, entries: __, ...fields}: TrackGroup, entries: readonly ResolvedTrackEntry[]): ResolvedTrackGroup {
         if (!entries.length)
             throw new Error("A repeating sequence's iteration lays out the entries in it, but it was given none. Give it at least one.");
@@ -161,9 +174,13 @@ export class ResolvedTrackGroup implements MissingValuesResolvedEntry<string> {
         if (!entries.every(entry => entry.ends))
             throw new Error("WAAPI lays out every iteration of an entry of a repeating sequence, but one of them repeats forever. Give the sequence that one without its repeats.");
 
-        const [first, ...rest] = entries.map((entry): GroupPart => ({entry, start: entry.showsFrom(0), end: entry.showsUntil(entry.repeatCount), shift: 0}));
-        const parts = rest.reduce(overlay, [first!]);
-        return new ResolvedTrackGroup(fields, parts.map((part, index) => ({...part, end: parts[index + 1]?.start ?? part.end})));
+        return ResolvedTrackGroup.withOwnVersions(fields, entries, undefined);
+    }
+
+    /** The group with `fields` and `unflippedEntries`, flipped by `runFlip` as a whole, as the first of its versions. */
+    private static withOwnVersions(fields: ResolvedTrackGroupFields, unflippedEntries: readonly ResolvedTrackEntry[], runFlip: Flip | undefined): ResolvedTrackGroup {
+        const versions = new Map<Flip | undefined, ResolvedTrackGroup>();
+        return getOrInsertComputed(versions, runFlip, () => new ResolvedTrackGroup(fields, unflippedEntries, runFlip, versions));
     }
 
     /** Whether it ends: it doesn't when it repeats forever. */
@@ -172,111 +189,59 @@ export class ResolvedTrackGroup implements MissingValuesResolvedEntry<string> {
     }
 
     valueAt(time: Seconds): string | undefined {
-        if ((time < this.showsFrom(0) && !this.holdsBefore) || (time >= this.end && !this.holdsAfter)) return undefined;
+        if ((time < showsFrom<ResolvedTrackGroup>(this, 0, this.runFlip) && !this.holdsBefore) || (time >= this.end && !this.holdsAfter)) return undefined;
         return this.clampedValueAt(time);
     }
 
     /** Its value at `time` as though it held before and after: its iteration's then, the one before's end value held until what shows in it starts. */
     clampedValueAt(time: Seconds): string {
         const index = iterationIndexAt(this, time);
-        const parts = this.partsIn(index);
-        if (index > 0 && time < parts[0]!.start) return clampedPartValueAt(this.partsIn(index - 1).at(-1)!, time);
-        return clampedPartValueAt(parts.findLast(part => part.start <= time) ?? parts[0]!, time);
-    }
-
-    /** When what shows in its iteration at `index` starts showing. Throws for iterations it doesn't have. */
-    showsFrom(index: number): Seconds {
-        return this.partsIn(index)[0]!.start;
-    }
-
-    /** When what shows in its iteration at `index` stops showing. Throws for iterations it doesn't have. */
-    showsUntil(index: number): Seconds {
-        return this.partsIn(index).at(-1)!.end;
-    }
-
-    /** The same group flipped by `flip` as a whole: each iteration flipped by it on top of its own, in reverse order when the flip reverses order. */
-    flipped(flip: Flip): ResolvedTrackGroup {
-        return new ResolvedTrackGroup(this.fields, this.firstParts, composedFlip(this.runFlip, flip));
-    }
-
-    /** What shows in its iteration at `index`, in time order: its first iteration's parts, moved to it and flipped as it plays. Throws for iterations it doesn't have. */
-    partsIn(index: number): GroupPart[] {
-        requireIteration(this, index);
-        const shift = iterationStartOf(this, index) - this.start;
-        return this.firstPartsFlippedBy(iterationFlipOf(this, index, this.runFlip))
-            .map(part => ({...part, start: part.start + shift, end: part.end + shift, shift: part.shift + shift}));
+        const {parts} = flippedForIteration<ResolvedTrackGroup>(this, index, this.runFlip);
+        const timeInFirst = this.timeInFirstIterationOf(time, index);
+        if (index > 0 && timeInFirst < parts[0]!.start) {
+            const {parts: partsBefore} = flippedForIteration<ResolvedTrackGroup>(this, index - 1, this.runFlip);
+            return clampedPartValueAt(partsBefore.at(-1)!, this.timeInFirstIterationOf(time, index - 1));
+        }
+        return clampedPartValueAt(parts.findLast(part => part.start <= timeInFirst) ?? parts[0]!, timeInFirst);
     }
 
     /**
-     * Its first iteration's parts flipped by `flip`: each one's entry flipped as a whole, and, when the flip reverses their order,
-     * each one moved to its mirror image within the iteration, showing the mirror image of what it showed of its entry.
+     * The same group flipped by `flip` as a whole, over the same time: each iteration flipped by it on top of its own,
+     * in reverse order when the flip reverses order.
      */
-    private firstPartsFlippedBy(flip: Flip | undefined): readonly GroupPart[] {
-        if (!flip) return this.firstParts;
-        return getOrInsertComputed(this.flippedFirstParts, flip, () => {
-            if (!reversesOrder(flip)) return this.firstParts.map(part => ({...part, entry: part.entry.flipped(flip)}));
+    flipped(flip: Flip): ResolvedTrackGroup {
+        const runFlip = composedFlip(this.runFlip, flip);
+        return getOrInsertComputed(this.versions, runFlip, () => new ResolvedTrackGroup(this.fields, this.unflippedEntries, runFlip, this.versions));
+    }
 
-            const mirror = 2 * this.start + this.iterationDuration;
-            return this.firstParts.map(({entry, start, end, shift}): GroupPart => ({
-                entry: entry.flipped(flip),
-                start: mirror - end,
-                end: mirror - start,
-                // The flipped entry runs over the same time as the entry, so the part shows the mirror image of its range in the entry's run.
-                shift: mirror - entry.start - runEndOf(entry) - shift
-            })).reverse();
-        });
+    /** The same group moved `by` later, its entries with it. */
+    [moved](by: Seconds): ResolvedTrackGroup {
+        return ResolvedTrackGroup.withOwnVersions(movedFieldsOf(this.fields, by), this.unflippedEntries.map(entry => entry[moved](by)), this.runFlip);
+    }
+
+    /** `time` moved from its iteration at `index` to the same point of its first, where its parts are. */
+    private timeInFirstIterationOf(time: Seconds, index: number): Seconds {
+        return time - (iterationStartOf(this, index) - this.start);
+    }
+
+    /** The entry flipped by `flip` as a whole, and, when the flip reverses order, moved to its mirror image within the group's first iteration. */
+    private flippedEntryOf(entry: ResolvedTrackEntry, flip: Flip): ResolvedTrackEntry {
+        const flipped = entry.flipped(flip);
+        if (!reversesOrder(flip)) return flipped;
+
+        const mirror = 2 * this.start + this.iterationDuration;
+        return flipped[moved](mirror - runEndOf(entry) - entry.start);
     }
 }
 
-/** The index of the entry's iteration at `time`, or the one before it in a repeat delay, the first before it starts, or the last after it ends. */
-export function iterationIndexAt({start, iterationDuration, repeatDelay, repeatCount}: TrackEntry, time: Seconds): number {
-    return repeatCount === 0 ? 0 : clamp(Math.floor((time - start) / (iterationDuration + repeatDelay)), 0, repeatCount);
-}
-
-/** When the entry's iteration at `index` starts. */
-function iterationStartOf({start, iterationDuration, repeatDelay}: TrackEntry, index: number): Seconds {
-    return start + index * (iterationDuration + repeatDelay);
+/** An entry's fields with its run moved `by` later. */
+function movedFieldsOf<Fields extends Pick<TrackEntry, 'start'> & { end: Seconds }>(fields: Fields, by: Seconds): Fields {
+    return {...fields, start: fields.start + by, end: fields.end + by};
 }
 
 /** When the entry's last iteration ends; it must end. */
 function runEndOf(entry: TrackEntry): Seconds {
     return iterationStartOf(entry, entry.repeatCount) + entry.iterationDuration;
-}
-
-/** Throws for an iteration the entry doesn't have. */
-function requireIteration({repeatCount}: TrackEntry, index: number): void {
-    if (!Number.isInteger(index) || index < 0 || index > repeatCount)
-        throw new Error(`A resolved track entry's iterations are 0 to its repeat count, ${repeatCount}, but iteration ${index} was asked for. Ask for a whole iteration within that range.`);
-}
-
-/**
- * What the entry's iteration at `index` is flipped by: every other one of an oscillation is, and every one of an entry flipped by `runFlip` as a whole is too.
- * Run back to front, the entry's iteration at `index` plays what the one at the same index from its end did.
- */
-function iterationFlipOf(entry: TrackEntry, index: number, runFlip: Flip | undefined): Flip | undefined {
-    const playedIndex = reversesOrder(runFlip) ? entry.repeatCount - index : index;
-    return composedFlip(playedIndex % 2 === 1 ? entry.oscillate : undefined, runFlip);
-}
-
-function flipsTime(flip: Flip | undefined): boolean {
-    return flip === 'time' || flip === 'both';
-}
-
-function flipsValues(flip: Flip | undefined): boolean {
-    return flip === 'values' || flip === 'both';
-}
-
-/** Whether flipping by `flip` runs what it flips back to front: flipping time or values does, and flipping both turns it back again. */
-function reversesOrder(flip: Flip | undefined): boolean {
-    return flip === 'time' || flip === 'values';
-}
-
-/** Flipping by `first`, then by `second`: what both flip cancels out. */
-function composedFlip(first: Flip | undefined, second: Flip | undefined): Flip | undefined {
-    const time = flipsTime(first) !== flipsTime(second);
-    const values = flipsValues(first) !== flipsValues(second);
-    if (time && values) return 'both';
-    return time ? 'time' : values ? 'values' : undefined;
 }
 
 /**
@@ -302,24 +267,6 @@ function progressAt(easing: Easing, elapsed: Seconds, duration: Seconds): Progre
 }
 
 /** The part's entry's value at `time`, as though the part held what it shows first before it and what it shows last after it. */
-function clampedPartValueAt({entry, start, end, shift}: GroupPart, time: Seconds): string {
-    return entry.clampedValueAt(clamp(time, start, end) - shift);
-}
-
-/** The parts with `top` in place of what they show for as long as it shows, or, when it starts where they end or later, followed by it. */
-function overlay(below: readonly GroupPart[], top: GroupPart): GroupPart[] {
-    const start = below[0]!.start;
-    const end = below.at(-1)!.end;
-    if (top.start >= end) return [...below, top];
-    return [...clipped(below, start, top.start), top, ...clipped(below, top.end, end)];
-}
-
-/** What of the parts shows from `start` to `end`. A part without duration stays when it's from `start` up to, but not at, `end`. */
-function clipped(parts: readonly GroupPart[], start: Seconds, end: Seconds): GroupPart[] {
-    return parts.flatMap(part => {
-        if (part.start === part.end) return start <= part.start && part.start < end ? [part] : [];
-        const clippedStart = Math.max(part.start, start);
-        const clippedEnd = Math.min(part.end, end);
-        return clippedEnd > clippedStart ? [{...part, start: clippedStart, end: clippedEnd}] : [];
-    });
+function clampedPartValueAt({entry, start, end}: GroupPart<ResolvedTrackEntry>, time: Seconds): string {
+    return entry.clampedValueAt(clamp(time, start, end));
 }

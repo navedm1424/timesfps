@@ -670,9 +670,12 @@ Every error has the type of what went wrong:
 | `src/waapi/native-effects.ts` | `NativeEffectsResolver` and the `NativeEffects` it gives: tracks into WAAPI effects, each entry resolved (the internal `UnresolvedTrackEntry`) into a resolved track entry, and the holds WAAPI plays |
 | `src/waapi/missing-values.ts` | `resolveMissingValues`, `MissingValuesUnresolvedEntry` and `MissingValuesResolvedEntry`: the value underneath each missing value of entries laid over each other, as a pure algorithm on those two interfaces |
 | `src/waapi/native-effect-scale.ts` | `NativeEffectScale` and `ScaleStop`: one property's values on one element at offsets of an easing's progress, as CSS text |
-| `src/waapi/resolved-track-entries.ts` | `ResolvedTrackItem` and `ResolvedTrackGroup`, either one a `ResolvedTrackEntry`: track entries with their missing values resolved, their values at a time, where each iteration shows, their flipped versions (`Flip`), an item's iterations (`ItemIteration`) and a group's parts (`GroupPart`) |
-| `src/waapi/native-effect.ts` | `NativeEffect` and `nativeEffectsOf`: a resolved track entry into its effects, natively repeated or laid out in keyframes, each built by the internal `NativeEffectBuilder` |
-| `src/waapi/keyframes.ts` | `keyframesOf`, `keyframesWithEffectEasingOf`, `NativeKeyframesBuilder`, `TimedKeyframe` and `NativeKeyframe`: resolved entries into native keyframes and easings |
+| `src/waapi/flips.ts` | `Flip`, with `composedFlip`, `reversesOrder`, `flipsTime` and `flipsValues`: what a flip flips, and flips composed |
+| `src/waapi/entry-iterations.ts` | `IteratedEntry`, with `iterationIndexAt`, `iterationStartOf`, `flippedForIteration`, `iterationFlipOf`, `showsFrom` and `showsUntil`: where a resolved entry's iterations are, what each plays flipped by, and when what each shows starts and stops showing |
+| `src/waapi/group-layout.ts` | `groupPartsOf` and `GroupPart`: what shows in a group's iteration, its entries laid over each other |
+| `src/waapi/resolved-track-entries.ts` | `ResolvedTrackItem` and `ResolvedTrackGroup`, either one a `ResolvedTrackEntry`: track entries with their missing values resolved, their values at a time, their gaps, and their flipped versions |
+| `src/waapi/native-effect.ts` | `NativeEffect`, `KeyframesGenerator` and `NativeEffectFactory`: a resolved track entry into its effects, natively repeated or laid out in keyframes, each built by the internal `NativeEffectBuilder` |
+| `src/waapi/keyframes.ts` | `iterationKeyframesOf`, `keyframesWithEffectEasingOf`, `merge`, `EffectKeyframes` and `NativeKeyframe`: an iteration's window into native keyframes and easings, and keyframes merged one after another |
 | `src/waapi/native-easing.ts` | `NativeEasing` and its CSS form |
 | `src/waapi/spring-fit.ts` | Fitting a spring easing with cubic Bézier segments that match its slope and curvature at both ends |
 
@@ -692,8 +695,8 @@ new WAAPIAnimator({scope}).animate(definition)    scope: document.documentElemen
 ├─ 3. Effects      NativeEffectsResolver.resolve(tracks), per track (§5.5)
 │     ├─ a. missing values  resolveMissingValues: each entry, in stacking order, takes the value underneath
 │     │                     each of its missing ones, its values a NativeEffectScale (§5.6)
-│     │                     → (ResolvedTrackItem | ResolvedTrackGroup)[]  (a group's iteration laid out in parts)
-│     └─ b. effects         nativeEffectsOf(entry) → NativeEffect[]  (repeats as iterations or keyframes,
+│     │                     → (ResolvedTrackItem | ResolvedTrackGroup)[]
+│     └─ b. effects         new NativeEffectFactory(iterationKeyframesOf).create(entry) → NativeEffect[]  (repeats as iterations or keyframes,
 │                           fills §5.5; keyframes and native easings §5.7)
 │                  = NativeEffects: ByElementAndProperty<NativeEffect[]>
 └─ 4. Play         element.animate(...) per effect
@@ -845,7 +848,7 @@ A `TrackStop` is a value at an offset of an easing's progress: a given value, or
 `NativeEffectsResolver.resolve(tracks)` (`src/waapi/native-effects.ts`) is the whole native effects stage: it takes nothing but the tracks, and reads the page itself. It turns each track into WAAPI effects:
 1. **Missing values:** each entry as an `UnresolvedTrackEntry`, resolved in stacking order (`resolveMissingValues`, below), with the property's current value under them all (`CurrentValueProvider`, §5.6). Each resolves into a `ResolvedTrackItem` or a `ResolvedTrackGroup`.
 2. **Holds:** the ones WAAPI can play are checked (`requireOnlyFirstHoldsBefore`, below).
-3. **Effects:** each resolved entry becomes its effects (`nativeEffectsOf(entry)`), in the track's order.
+3. **Effects:** each resolved entry becomes its effects (`NativeEffectFactory.create(entry)`, through one factory whose keyframes come from `iterationKeyframesOf`), in the track's order.
 
 **Missing values** (`src/waapi/missing-values.ts`). `resolveMissingValues(entries, valueUnderneath)` is a pure algorithm on two interfaces. It knows nothing of tracks, resolved entries or the form values are kept in:
 
@@ -870,36 +873,50 @@ That's the **value underneath**: what WAAPI shows there, the topmost effect that
 | Part | What it does |
 |---|---|
 | `ResolvedTrackItem.of(item, scale)` | The item, with its values as `scale` in place of its stops, and its `easing` |
-| `ResolvedTrackGroup.of(group, entries)` | The group, with its entries resolved, its first iteration laid out in parts (below). It throws without entries, for an entry that holds before, and for one that repeats forever |
+| `ResolvedTrackGroup.of(group, entries)` | The group, with its entries resolved. It throws without entries, for an entry that holds before, and for one that repeats forever |
 | `ends` | Whether it ends: it doesn't when it repeats forever |
 | `valueAt(time)` | Before it starts, its start value when it holds before; from its end on, its end value when it holds after; `undefined` otherwise. In between, `clampedValueAt(time)`. A group starts where what shows in its first iteration does |
 | `clampedValueAt(time)` | Its value at `time` as though it held before and after. An item's: its iteration's then, at its scale's value at its easing's progress there, its end value held through the repeat delay after it. A group's: its iteration's part's there, through the part's entry; the time before what shows in a group's iteration starts shows the end value of the iteration before |
-| `showsFrom(index)`, `showsUntil(index)` | When what shows in its iteration at `index` starts and stops showing: an item's iteration's start and end; a group's first and last part's. They throw for iterations it doesn't have: anything but whole ones from 0 to its repeat count (`requireIteration`) |
+| `startGap`, `endGap` | How long its first iteration shows nothing before and after what it shows: none for an item; for a group, from its iteration's start to its first part's, and from its last part's end to its iteration's end. A flip that reverses order swaps them |
 | `flipped(flip)` | The same entry flipped by `flip` as a whole (below) |
+| `scale`, `easing` | An item's, as it plays flipped as a whole. Flipping its `'time'` runs its easing backwards (`Easing.reverse`). Flipping its `'values'` flips its scale and runs it through the mirror image of its easing's window, from 1 minus its end to 1 minus its start, forwards (`mirroredWindowOf`): at a fraction `x` of an iteration, it reads `1 − p(1 − x)`, so its values run from end to start. `'both'` does both |
 | `startValue`, `endValue` | An item's: the value its first iteration starts on, and its last ends on. `endValue` throws for one that never ends |
-| `iteration(index)` | An item's: its iteration at `index`, flipped as it plays (`ItemIteration`): when it starts, its scale and its easing. Flipping its `'time'` runs its easing backwards (`Easing.reverse`). Flipping its `'values'` flips its scale and runs it through the mirror image of its easing's window, from 1 minus its end to 1 minus its start, forwards (`mirroredWindowOf`): at a fraction `x` of an iteration, it reads `1 − p(1 − x)`, so its values run from end to start. `'both'` does both. An item flips its scale once, the first time an iteration asks for it |
-| `partsIn(index)` | A group's: what shows in its iteration at `index`, in time order (`GroupPart`s): its first iteration's parts, moved to where the iteration starts and flipped as it plays (below) |
+| `entries` | A group's: the entries in its first iteration, in stacking order, each flipped as the group is as a whole. When that flip reverses order, each one runs at its mirror image within the iteration |
 
-**Parts of a group** (`ResolvedTrackGroup.of`). WAAPI can't nest repeats, so a group lays out what shows in its first iteration as parts. A **part** (`GroupPart`) is an entry shown from `start` to `end` in the group's time, which is the entry's own plus `shift`:
-1. Each entry shows from where it starts showing to where it stops (`showsFrom(0)`, `showsUntil(repeatCount)`).
+None of them takes an iteration index. Where a resolved entry's iterations are and how each plays comes from `src/waapi/entry-iterations.ts`, on any `IteratedEntry` (its run, its gaps and `flipped`), given what the entry is flipped by as a whole, `runFlip`:
+
+| Part | What it does |
+|---|---|
+| `iterationIndexAt(entry, time)` | The index of its iteration at `time`, or the one before it in a repeat delay, the first before it starts, or the last after it ends |
+| `iterationStartOf(entry, index)` | When its iteration at `index` starts |
+| `iterationFlipOf(entry, index, runFlip)` | What its iteration at `index` is flipped by on top of `runFlip`: its oscillation every other iteration. When `runFlip` reverses order, its iteration at `index` plays what the one at the same index from its end did, so it takes that one's flip. It throws for iterations it doesn't have: anything but whole ones from 0 to its repeat count |
+| `flippedForIteration(entry, index, runFlip)` | The entry as its iteration at `index` plays, over its first iteration's time: `entry.flipped(iterationFlipOf(…))`, or the entry when that's none |
+| `showsFrom(entry, index, runFlip)`, `showsUntil(entry, index, runFlip)` | When what shows in its iteration at `index` starts and stops showing: the iteration's start plus `flippedForIteration(…).startGap`, and its end minus `flippedForIteration(…).endGap` |
+
+An entry keeps what it's flipped by as a whole privately. Its own values at a time pass it to these; the native effect factory carries the same flip down as it walks a group's entries (below).
+
+**Parts of a group** (`groupPartsOf(entries, runFlip)`, `src/waapi/group-layout.ts`). WAAPI can't nest repeats, so what shows in a group's iteration is laid out as parts. A **part** (`GroupPart`) is an entry shown from `start` to `end` in the group's first iteration. Where it shows past the entry's run, it holds what the entry shows at its nearer end. The group lays its own parts out privately, for its values at a time and its gaps, and the native effect factory lays them out from the group's `entries`, both through `groupPartsOf`:
+1. Each entry shows from where it starts showing to where it stops (`showsFrom(entry, 0, runFlip)`, `showsUntil(entry, repeatCount, runFlip)`).
 2. Laid, after the first, against the parts so far, in stacking order:
-    - **Starts before they end** (a shared start included): it replaces what they show while it shows (`overlay`). A part it cuts (`clipped`) keeps its entry and shift, and only shows less of it. A part without duration stays when it's from the cut's start up to, but not at, its end.
+    - **Starts before they end** (a shared start included): it replaces what they show while it shows (`overlay`). A part it cuts (`clipped`) keeps its entry, and only shows less of it. A part without duration stays when it's from the cut's start up to, but not at, its end.
     - **Starts at or after their end:** it follows them.
-3. Each part lasts until the next one starts, holding what its entry shows at its end, as the holds the tracks stage gives its entries say. A gap belongs to the part before it, so a flipped iteration mirrors it with that part.
+3. Each part lasts until the next one starts, holding what its entry shows at its end, as the holds the tracks stage gives its entries say. A gap belongs to the part before it.
+4. **When `runFlip` reverses order**, the iteration is the exact mirror image of that: the entries' times are mirrored around 0 (negated, which is exact), laid out as above, and mirrored back. One that ends where the parts so far start, or earlier, comes before them; each part lasts from where the one before it ends, so a gap belongs to the part after it and holds what its entry shows first.
 
 **Flips** (`Flip`): `'time'`, `'values'`, or `'both'` at once. Flipping by one and then another composes them (`composedFlip`): what both flip cancels out. Flipping time or values runs what it flips back to front, and flipping both turns it back again (`reversesOrder`).
-- **A flipped entry** (`flipped(flip)`) runs over the same time. Each of its iterations is flipped by `flip` too, on top of its own, every other one of an oscillation. When `flip` reverses order, its iteration at `index` plays what the one at the same index from its end did, so it takes that one's own flip.
-- **A group's flipped iteration** shows its first iteration's parts, each part's entry flipped as a whole. When the flip reverses order, each part moves to its mirror image within the iteration and shows the mirror image of what it showed of its entry, in reverse order. A group works its first iteration's flipped parts out once for each flip.
+- **A flipped entry** (`flipped(flip)`) runs over the same time. Each of its iterations is flipped by `flip` too, on top of its own, every other one of an oscillation (`iterationFlipOf`). Flipping composes with what it's flipped by already, and each entry makes each of its flipped versions once, which they all share.
+- **A flipped group's entries** are its entries each flipped as a whole by what the group is. When that reverses order, each one also moves to its mirror image within the first iteration, its run ending where it started; only this module moves entries, through a method keyed by a symbol it doesn't export (`[moved](by)`). Its parts are then laid out from its end back (above), so they're the mirror image of the unflipped group's.
 
 **Holds it plays.** An entry's hold before would show over every effect under it that starts earlier, and playing it only once those end would take merging them. So the resolver throws for an entry that holds before and starts after another (`requireOnlyFirstHoldsBefore`), and `ResolvedTrackGroup.of` for an entry of a group that holds before. The tracks stage gives neither.
 
-**Native effects** (`src/waapi/native-effect.ts`). `nativeEffectsOf(entry)` gives a resolved entry's effects (native layout, below), each built by a `NativeEffectBuilder`. `NativeEffectBuilder.of(entry, from, count)` starts the effect that plays `count` of the entry's iterations, starting with iteration `from`:
+**Native effects** (`src/waapi/native-effect.ts`). A `NativeEffectFactory` is made with a `KeyframesGenerator`, `generateKeyframes(scale, easing, windowStart, windowEnd)`, which gives the keyframes of an iteration's window at offsets of that window. `create(entry)` gives a resolved entry's effects (native layout, below). Each effect plays `count` of the entry's iterations, starting with iteration `from` (`builderOf`, private):
 - **Indices.** A negative `from` counts back from the entry's last iteration: -1 is its last, and -2 the one before it (`iterationIndexOf`). `from` defaults to 0 and `count` to 1. It throws for a `count` that isn't a positive whole number, for a negative `from` on an entry that repeats forever, for one counted back past the first, and for iterations the entry doesn't have.
-- **Timing and keyframes** (`timingAndKeyframesOf`). The effect's delay is where the first iteration starts showing, and its duration runs to where the last one stops (`showsFrom`, `showsUntil`). Each iteration holds its end value until the next one starts showing, except the entry's last, which has none after it, so a WAAPI iteration lasts exactly its period, or two for a pair.
-- **Fill and name** come from the entry (fills, below).
-- **The rest.** `iterations(…)` and `direction(…)` default to 1 and `normal`, and the easing is linear unless it goes on the effect (§5.7). `build()` gives the effect.
+- **Timing and keyframes** (`iterationsBuilderOf`). The effect's delay is where the first iteration starts showing, and its duration runs to where the last one stops (`showsFrom`, `showsUntil`). Each iteration holds its end value until the next one starts showing, except the entry's last, which has none after it, so a WAAPI iteration lasts exactly its period, or two for a pair. Its keyframes are its pieces' (§5.7).
+- **Fill and name** come from the entry (fills, below); the factory works them out and passes them on.
 
-**Native layout** (`nativeEffectsOf`). For an entry whose iteration shows from `a` to `b`, in iterations of `L` with a repeat delay `d`, the period is `P = L + d`:
+**The builder** (`NativeEffectBuilder`, internal). `NativeEffectBuilder.of(effectKeyframes)` starts the effect that plays the keyframes over their duration. `delay(…)`, `iterations(…)`, `direction(…)`, `fill(…)`, `easing(…)` and `name(…)` default to 0, 1, `normal`, `none`, linear and none. `build()` gives the effect.
+
+**Native layout** (`create`). For an entry whose iteration shows from `a` to `b`, in iterations of `L` with a repeat delay `d`, the period is `P = L + d`:
 
 | Case | Effects |
 |---|---|
@@ -943,18 +960,30 @@ Each syntax has two probes with different initial values. A value that the synta
 
 ### 5.7 Effects: keyframes and easings
 
-`NativeEffectBuilder.of` gives each effect its easing and keyframes from `src/waapi/keyframes.ts`, each keyframe's value its scale's, as CSS text (§5.6).
+The native effect factory gives each effect its easing and keyframes, each keyframe's value its scale's, as CSS text (§5.6).
 
-- **On the effect.** If the effect plays one whole iteration of an item with duration, without a hold, through a whole, forward, non-spring easing and stops within 0–1 (`keyframesWithEffectEasingOf`), the easing goes on the effect and its scale's stops become linear keyframes at their progress. Native iterations with `alternate` keep it there.
-- **In the keyframes.** Otherwise the effect easing is linear, and its keyframes are the entry's from where its first iteration starts showing to where its last stops (`keyframesOf`), through a `NativeKeyframesBuilder`.
+- **On the effect.** If the effect plays one whole iteration of an item with duration, without a hold, through a whole, forward, non-spring easing and stops within 0–1 (`keyframesWithEffectEasingOf`), the easing goes on the effect and its scale's stops become linear keyframes at their progress, over the iteration. Native iterations with `alternate` keep it there. Neither `generateKeyframes` nor `merge` is called.
+- **In the keyframes.** Otherwise the effect easing is linear, and its keyframes are the entry's pieces from where its first iteration starts showing to where its last stops, merged.
 
-**Keyframes of an entry** (`keyframesOf(entry, start, end)`, by default an iteration long, from its start). They're `TimedKeyframe`s, at times after the outermost definition starts, so each becomes an offset of its effect only once, when the builder builds it. They cover the whole range, as though the entry held what it shows first before it and what it shows last after it:
-- **An item:** what of each of its iterations runs in the range, through that iteration's keyframes, its easing and scale flipped as it plays (`ItemIteration`). The offsets where the range cuts an iteration are worked out from the times once, and an offset within `1e-9` of the iteration's start or end is exactly 0 or 1 (`snappedToEnds`); the first and last keyframes of each iteration land exactly on the times the range gives. A repeat delay holds the value before it.
-- **An item without duration:** a jump, its start value and then its end value at the same time, when that's within the range, ends included, so a jump that ends what an effect shows is in it.
-- **A group:** what of each part of each of its iterations shows in the range (`partsIn`), through the part's entry's keyframes, at its own times plus the part's shift. A part without duration shows anywhere within the range, ends included.
+**Pieces** (`piecesOf`, internal to `src/waapi/native-effect.ts`). What an entry shows over a range, in time order, at times after the outermost definition starts, flattened from the start:
+- **A clip** (`Clip`): what of one item iteration shows from `start`, for `duration`: the iteration's window from offset `windowStart` to `windowEnd`, through its scale by its easing as it plays (`flippedForIteration`).
+- **A hold** (`Hold`): one value held from `start`, for `duration`.
+
+An entry's pieces over a range, at its own times plus a shift, flipped by what it's flipped by as a whole:
+- **An item:** a clip of what of each of its iterations runs in the range (`itemClipsOf`). The window's offsets are worked out from the times once, and an offset within `1e-9` of the iteration's start or end is exactly 0 or 1 (`snappedToEnds`).
+- **An item without duration:** a clip of no duration, when its time is within the range, ends included, so a jump that ends what an effect shows is in it.
+- **A group:** the pieces of what of each part of each of its iterations shows in the range (`groupPiecesOf`), through the part's entry. Each iteration is the group as it plays (`iterationFlipOf`, `flipped`), its parts laid out from its `entries` (`groupPartsOf`) and moved to where the iteration starts. The factory carries the flip down: each part's entry is flipped as a whole by the group's own flip composed with the iteration's (`composedFlip`), which decides which way that group lays its parts out and which of its iterations flip. A part without duration shows anywhere within the range, ends included.
+- **Where it shows nothing yet:** when its first piece starts after the range does, a hold of its value there comes first (`clampedValueAt`). This is how a part of a group holds what its entry shows first, before it starts or in a repeat delay.
 - **Iterations:** those around the range (`iterationIndicesAround`), with one more each side, since rounding may land a time in the next; the ones that don't run in the range add nothing.
 
-**Keyframes of an iteration** (`iterationKeyframesOf(scale, easing, start, end)`, internal). From offset `start` to `end` of one iteration, each clamped to 0–1, its easing's window narrowed to them (`Easing.segment`), with the first keyframe exactly at `start` and the last exactly at `end`. The window is split into keyframes:
+**Pieces into keyframes** (`keyframesOf`, private). Each piece becomes `EffectKeyframes`, keyframes at offsets of its duration: a hold its value at 0 and 1; a clip without duration a jump, the value where its easing starts at 0 and where it ends at 1; any other clip `generateKeyframes(scale, easing, windowStart, windowEnd)`. They're merged one after another, each gap between two pieces, and the one to where the effect holds until, a hold of the value before it. Gaps within `1e-9` are none (`gapBetween`), since a piece's end is its start plus its duration, which rounding may put a hair off where the next one starts.
+
+**Merging** (`merge(...parts)`, `src/waapi/keyframes.ts`). `EffectKeyframes` one after another, each number between them a hold of the value before it for that long. Each keyframe is laid out at its time from where they start, then becomes an offset of the whole once:
+- Where one's last keyframe and the next one's first meet with the same value, they're one keyframe, with the next one's easing (`addJoined`, which an iteration's pieces join by too). Where the value jumps, both stay.
+- Offsets are clamped to 0–1 and kept in order, because rounding can push them out and WAAPI rejects that. Keyframes of 0 seconds are two: the first value at 0 and the last at 1.
+- It throws without keyframes, for a hold before any, and for a negative hold.
+
+**Keyframes of an iteration** (`iterationKeyframesOf(scale, easing, windowStart, windowEnd)`, the factory's `generateKeyframes`). From offset `windowStart` to `windowEnd` of one iteration, each clamped to 0–1, its easing's window narrowed to them (`Easing.segment`), at offsets of that window: the first keyframe exactly at 0 and the last exactly at 1. The window is split into keyframes:
   1. A spring is fitted once per spring and duration, as a spline of cubic Bézier curve segments (`SpringSplineFitter`). The ones that overlap its window are cut to it.
      - **Knots:** the start, the end, the turning times and the inflection times. Each stretch between two neighbors is halved until its segment follows the spring within `PRECISION`, up to 12 times.
      - **Segments:** each runs along the spring's slope at both ends and matches its curvature there, so neither the velocity nor the acceleration jumps where two meet (de Boor, Höllig and Sabin's geometric Hermite curves). With `a` the acceleration, `s` the slope, `Δt` and `Δp` the stretch's span and rise, and `h₀`, `h₁` how far each handle reaches in time, the handles meet `(3/2)·a₀·h₀² = Δp − s₀·Δt − (s₁ − s₀)·h₁` and `(3/2)·a₁·h₁² = s₁·Δt − Δp − (s₁ − s₀)·h₀`. One handle is scanned across the span in 256 steps, the other follows from its own condition, and bisection finds where the scanned one's condition holds. Of the pairs with both handles within the span, so the segment stays a CSS easing, the one closest to the spring wins. A stretch at the depth limit without one gets handles a third of its span each.
@@ -965,11 +994,6 @@ Each syntax has two probes with different initial values. A value that the synta
      - **Cubic Bézier:** the window is cut out of the curve and stretched. If stretching would push a handle outside the 0–1 time range, it's split once more at the inflection of x. Reversed windows reverse the definition.
      - **Steps:** a whole forward window from 0 to 1 stays a native `steps()`. Any other window becomes a `linear()` whose levels jump at the step positions, so steps never add keyframes.
      - **Linear:** linear.
-
-**The builder** (`NativeKeyframesBuilder`) collects keyframes in time order:
-- `add(keyframes)`: a gap before them holds the last value until they start, and a first one with the last one's time and value takes its place, so where two parts or pieces meet is one keyframe, unless the value jumps there (`addJoined`, which an iteration's pieces join by too). It throws for keyframes that come before the last one.
-- `holdUntil(time)`: holds the last value until then.
-- `build()`: the effect's delay at the first keyframe, its duration to the last, and each keyframe at its offset of it, clamped to 0–1 and kept in order, because rounding can push them out and WAAPI rejects that. An effect of 0 seconds has two keyframes: the first value at 0 and the last at 1. It throws without keyframes.
 
 **Keyframe easings** lead to the next keyframe, as WAAPI's do. A keyframe without one is linear, and the last keyframe has none.
 
@@ -1005,8 +1029,9 @@ For each target, property and effect, in order, the adapter calls `element.anima
 | Values resolved per target, through probes | Relative units depend on the element; probes are untouched by animations and give absolute values |
 | Values resolved after the tracks, which leave missing ones as `null` | Current values and numbers depend on the element, only interpolation needs numbers, and what shows under an entry depends on how the stage that plays the tracks plays them |
 | A cut iteration narrows its easing's window, and keeps its scale | The easing keeps its progress, so every stop the narrowed easing still reaches stays where it was |
-| Keyframes stay at times until the effect is built, and an iteration's range is in its own offsets | Each keyframe becomes an offset of its effect once, so parts meet at the same number and merge exactly; times work for items without duration, and offsets that land on an iteration's ends are exactly 0 and 1, which keeps whole easings whole |
-| A flipped group's entries are flipped versions of them | Their values at a time and their keyframes come from the same flipped iterations, with no flip carried alongside them |
+| Pieces are flattened at times, a window's keyframes are at offsets of the window, and merging lays them out at times before each becomes an offset of the effect once | Where two pieces meet, both sides come from the same running total, so they meet at the same number and merge exactly; times work for items without duration, and offsets that land on an iteration's ends are exactly 0 and 1, which keeps whole easings whole |
+| A flipped group's entries are flipped versions of them, moved to their mirror images when the flip reverses order | Their values at a time and their keyframes come from the same flipped iterations, and anything that lays out a group's entries sees them where they show |
+| Resolved entries take no iteration index; the factory works out which iteration flips, carrying flips down as it walks | Which iteration flips is the factory's business, not the entry's: an entry's contract stays its run, gaps, values and flipped versions, and how its iterations play is one set of functions both use |
 | Tracks are engine-agnostic | They describe repeats as what happens, not how a definition asked for it: runs with a repeat count, a repeat delay and what an oscillation flips, and holds before and after, whatever renders them. The WAAPI side decides what it repeats natively and what it lays out in keyframes |
 | Constructors validate and clamp | Every way of making a definition is checked, not only the factories |
 | Tracks per target and property | WAAPI stacks effects per property, and units differ between entries |

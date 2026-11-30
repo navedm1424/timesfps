@@ -3,13 +3,17 @@ import {timeAtOffset, type TrackGroup, type TrackItem} from "../tracks/track-ent
 import type {Tracks} from "../tracks/tracks.ts";
 import type {Seconds} from "../types.ts";
 import {CurrentValueProvider} from "./css-values.ts";
+import {showsFrom} from "./entry-iterations.ts";
+import {iterationKeyframesOf} from "./keyframes.ts";
 import {type MissingValuesUnresolvedEntry, resolveMissingValues} from "./missing-values.ts";
 import {NativeEffectScale, type ScaleStop} from "./native-effect-scale.ts";
-import {type NativeEffect, nativeEffectsOf} from "./native-effect.ts";
+import {type NativeEffect, NativeEffectFactory} from "./native-effect.ts";
 import {ResolvedTrackGroup, ResolvedTrackItem, type ResolvedTrackEntry} from "./resolved-track-entries.ts";
 
 /** Each element's properties, each with its native effects in the order they show over each other in. */
 export type NativeEffects = ByElementAndProperty<NativeEffect[]>;
+
+const nativeEffectFactory = new NativeEffectFactory(iterationKeyframesOf);
 
 /**
  * Turns tracks into native effects, in their tracks' order: the track's entries, their missing values resolved in stacking order
@@ -23,7 +27,7 @@ export class NativeEffectsResolver {
             const unresolved = track.map(entry => new UnresolvedTrackEntry(entry, nativeEffectScaleFactory));
             const entries = resolveMissingValues(unresolved, () => currentValues.get(property));
             requireOnlyFirstHoldsBefore(entries);
-            return entries.flatMap(nativeEffectsOf);
+            return entries.flatMap(entry => nativeEffectFactory.create(entry));
         });
     }
 }
@@ -59,7 +63,7 @@ class UnresolvedTrackEntry implements MissingValuesUnresolvedEntry<string, Resol
 
 /** Throws for an entry that holds before while another starts before it: WAAPI would hold it over that one. */
 function requireOnlyFirstHoldsBefore(entries: readonly ResolvedTrackEntry[]): void {
-    const startOf = (entry: ResolvedTrackEntry) => entry.showsFrom(0);
+    const startOf = (entry: ResolvedTrackEntry) => showsFrom(entry, 0, undefined);
     const firstStart = Math.min(...entries.map(startOf));
     if (entries.some(entry => entry.holdsBefore && startOf(entry) > firstStart))
         throw new Error("WAAPI holds an effect's start value before it starts only when no effect on its track starts earlier, but one that holds before starts after another. Hold only the first effect before.");

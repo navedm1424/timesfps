@@ -7,93 +7,76 @@ import {clamp, invLerp, lerp} from "../utils/math.ts";
 import {sortedEntriesOf} from "../utils/records.ts";
 import type {NativeEffectScale} from "./native-effect-scale.ts";
 import type {LinearPoint, NativeEasing} from "./native-easing.ts";
-import {iterationIndexAt, type ResolvedTrackEntry, ResolvedTrackGroup, type ResolvedTrackItem} from "./resolved-track-entries.ts";
 import {type Spline, SpringSplineFitter} from "./spring-fit.ts";
 
-/** `easing` leads to the next keyframe; without one, it's linear. The offset is a fraction of the effect, and the value is CSS text. */
+/** `easing` leads to the next keyframe; without one, it's linear. The offset is a fraction of the time its keyframes take, and the value is CSS text. */
 export interface NativeKeyframe {
     offset: number;
     value: string;
     easing?: NativeEasing;
 }
 
-/** A keyframe at a time after the outermost definition starts, before it's an offset of an effect. */
-export interface TimedKeyframe {
+/** Keyframes over a time that lasts `duration`. */
+export interface EffectKeyframes {
+    keyframes: readonly NativeKeyframe[];
+    duration: Seconds;
+}
+
+/** A keyframe at a time from where the keyframes it's among start, before it's an offset of them. */
+interface TimedKeyframe {
     time: Seconds;
     value: string;
     easing?: NativeEasing;
 }
 
-/** A keyframe at an offset of one iteration. */
-interface IterationKeyframe {
-    offset: number;
-    value: string;
-    easing?: NativeEasing;
+/**
+ * The keyframes one after another, each number between them a hold of the value before it for that long, in seconds.
+ * Where one's last keyframe and the next one's first meet with the same value, they're one keyframe, with the next one's easing.
+ * Throws without keyframes, for a hold before any, and for a negative hold.
+ */
+export function merge(...keyframesAndHolds: readonly (EffectKeyframes | Seconds)[]): EffectKeyframes {
+    const timedKeyframes: TimedKeyframe[] = [];
+    let elapsed = 0;
+    for (const keyframesOrHold of keyframesAndHolds) {
+        if (typeof keyframesOrHold === 'number') {
+            if (keyframesOrHold < 0)
+                throw new Error(`Merging keyframes holds the value before a hold for as long as it lasts, but a hold lasted ${keyframesOrHold}s. Give holds that last 0s or longer.`);
+            elapsed += keyframesOrHold;
+            if (keyframesOrHold > 0) holdLastUntil(timedKeyframes, elapsed);
+            continue;
+        }
+
+        const {keyframes, duration} = keyframesOrHold;
+        const [first, ...rest] = keyframes.map(({offset, ...keyframe}): TimedKeyframe => ({time: elapsed + offset * duration, ...keyframe}));
+        if (first) addJoined(timedKeyframes, first, keyframe => keyframe.time);
+        timedKeyframes.push(...rest);
+        elapsed += duration;
+    }
+    return {keyframes: offsetKeyframesOf(timedKeyframes, elapsed), duration: elapsed};
 }
 
-/** How far from an iteration's start or end an offset worked out from a time may land and still count as there. */
-const iterationEndTolerance = 1e-9;
-
-/**
- * Collects keyframes in time order, then builds them into an effect's: the effect runs from the first keyframe to the last, and each keyframe is at its offset of it.
- * A gap between keyframes holds the value before it.
- */
-export class NativeKeyframesBuilder {
-    private readonly timedKeyframes: TimedKeyframe[] = [];
-
-    /** Its keyframes so far. */
-    get keyframes(): readonly TimedKeyframe[] {
-        return this.timedKeyframes;
-    }
-
-    /** Adds keyframes that come where the last one is or later; a first one with the last one's time and value takes its place. Throws for ones that come earlier. */
-    add(keyframes: readonly TimedKeyframe[]): this {
-        const [first, ...rest] = keyframes;
-        if (!first) return this;
-
-        const last = this.timedKeyframes.at(-1);
-        if (last && first.time < last.time)
-            throw new Error(`A native keyframes builder adds keyframes in time order, but ones from ${first.time}s came after one at ${last.time}s. Add keyframes from the last one's time on.`);
-        this.holdUntil(first.time);
-        addJoined(this.timedKeyframes, first, keyframe => keyframe.time);
-        this.timedKeyframes.push(...rest.map(keyframe => ({...keyframe})));
-        return this;
-    }
-
-    /** Holds the last value until `time`, when that's later. */
-    holdUntil(time: Seconds): this {
-        const last = this.timedKeyframes.at(-1);
-        if (last && time > last.time) this.timedKeyframes.push({time, value: last.value});
-        return this;
-    }
-
-    /** The effect's delay and duration, and its keyframes. Throws without keyframes. */
-    build(): { delay: Seconds; duration: Seconds; keyframes: NativeKeyframe[] } {
-        const first = this.timedKeyframes[0];
-        const last = this.timedKeyframes.at(-1);
-        if (!first || !last)
-            throw new Error("A native keyframes builder builds an effect from its keyframes, but none were added. Add keyframes before building it.");
-
-        const delay = first.time;
-        const duration = last.time - delay;
-        if (duration === 0) return {delay, duration, keyframes: [{offset: 0, value: first.value}, {offset: 1, value: last.value}]};
-
-        // Rounding may leave offsets a hair outside 0–1 or out of order, which WAAPI rejects.
-        let previousOffset = 0;
-        const keyframes = this.timedKeyframes.map(({time, ...keyframe}): NativeKeyframe => {
-            previousOffset = clamp((time - delay) / duration, previousOffset, 1);
-            return {offset: previousOffset, ...keyframe};
-        });
-        return {delay, duration, keyframes};
-    }
+/** Holds the last of the keyframes until `time`. Throws without keyframes. */
+function holdLastUntil(timedKeyframes: TimedKeyframe[], time: Seconds): void {
+    const last = timedKeyframes.at(-1);
+    if (!last)
+        throw new Error("Merging keyframes holds the value before a hold, but a hold came before any keyframes. Start with keyframes.");
+    timedKeyframes.push({time, value: last.value});
 }
 
-/**
- * The entry's keyframes from `start` to `end`, as though it held what it shows first before it and what it shows last after it; by default an iteration long,
- * from its start. A repeat delay holds the value before it.
- */
-export function keyframesOf(entry: ResolvedTrackEntry, start: Seconds = entry.start, end: Seconds = start + entry.iterationDuration): readonly TimedKeyframe[] {
-    return shiftedKeyframesOf(entry, start, end, 0);
+/** The keyframes at their offsets of `duration`. Throws without keyframes. */
+function offsetKeyframesOf(timedKeyframes: readonly TimedKeyframe[], duration: Seconds): NativeKeyframe[] {
+    const first = timedKeyframes[0];
+    const last = timedKeyframes.at(-1);
+    if (!first || !last)
+        throw new Error("Merging keyframes gives the keyframes it's given, but none were given. Give it keyframes.");
+    if (duration === 0) return [{offset: 0, value: first.value}, {offset: 1, value: last.value}];
+
+    // Rounding may leave offsets a hair outside 0–1 or out of order, which WAAPI rejects.
+    let previousOffset = 0;
+    return timedKeyframes.map(({time, ...keyframe}): NativeKeyframe => {
+        previousOffset = clamp(time / duration, previousOffset, 1);
+        return {offset: previousOffset, ...keyframe};
+    });
 }
 
 /**
@@ -112,99 +95,18 @@ function wholeNativeEasingOf(easing: Easing): NativeEasing {
 }
 
 /**
- * The entry's keyframes from `start` to `end`, times that are its own plus `shift`, covering the whole range: they start from its value at `start`,
- * and its last value is held until `end`.
+ * The keyframes of one iteration through the scale by the easing, from offset `windowStart` to `windowEnd` of it, each clamped to 0–1,
+ * at offsets of that window: the first exactly at 0, and the last exactly at 1.
  */
-function shiftedKeyframesOf(entry: ResolvedTrackEntry, start: Seconds, end: Seconds, shift: Seconds): readonly TimedKeyframe[] {
-    const shown = entry instanceof ResolvedTrackGroup ? groupKeyframesOf(entry, start, end, shift) : itemKeyframesOf(entry, start, end, shift);
-    const builder = new NativeKeyframesBuilder();
-    if (!shown.length || shown[0]!.time > start) builder.add([{time: start, value: entry.clampedValueAt(start - shift)}]);
-    return builder.add(shown).holdUntil(end).keyframes;
-}
-
-/** What of each part of each of the group's iterations shows from `start` to `end`, times that are the group's own plus `shift`, through the part's entry's keyframes. */
-function groupKeyframesOf(group: ResolvedTrackGroup, start: Seconds, end: Seconds, shift: Seconds): readonly TimedKeyframe[] {
-    const builder = new NativeKeyframesBuilder();
-    for (const index of iterationIndicesAround(group, start - shift, end - shift))
-        for (const part of group.partsIn(index)) {
-            const partStart = part.start + shift;
-            const partEnd = part.end + shift;
-            if (overlaps(partStart, partEnd, start, end))
-                builder.add(shiftedKeyframesOf(part.entry, Math.max(partStart, start), Math.min(partEnd, end), shift + part.shift));
-        }
-    return builder.keyframes;
-}
-
-/**
- * What of each of the item's iterations runs from `start` to `end`, times that are the item's own plus `shift`, through its iteration keyframes.
- * An offset at the range's ends lands exactly on them, and one at the iteration's own ends is exactly 0 or 1.
- * An item without duration jumps from its start value to its end value when that's within the range, ends included, so a jump that ends what an effect shows is in it.
- */
-function itemKeyframesOf(item: ResolvedTrackItem, start: Seconds, end: Seconds, shift: Seconds): readonly TimedKeyframe[] {
-    const {iterationDuration} = item;
-    if (iterationDuration === 0) {
-        const time = item.start + shift;
-        return start <= time && time <= end ? [{time, value: item.startValue}, {time, value: item.endValue}] : [];
-    }
-
-    const builder = new NativeKeyframesBuilder();
-    for (const index of iterationIndicesAround(item, start - shift, end - shift)) {
-        const {start: iterationStart, scale, easing} = item.iteration(index);
-        const shownStart = iterationStart + shift;
-        const from = Math.max(start, shownStart);
-        const until = Math.min(end, shownStart + iterationDuration);
-        if (until <= from) continue;
-
-        const offsetOf = (time: Seconds) => snappedToEnds((time - shownStart) / iterationDuration);
-        const fromOffset = offsetOf(from);
-        const untilOffset = offsetOf(until);
-        const timeOf = (offset: number) => {
-            if (offset === fromOffset) return from;
-            if (offset === untilOffset) return until;
-            return shownStart + offset * iterationDuration;
-        };
-        builder.add(iterationKeyframesOf(scale, easing, fromOffset, untilOffset).map(({offset, ...keyframe}) => ({time: timeOf(offset), ...keyframe})));
-    }
-    return builder.keyframes;
-}
-
-/** The indices of the entry's iterations that may run from `start` to `end`: the ones there, and one either side, since rounding may land a time in the next. */
-function iterationIndicesAround(entry: ResolvedTrackEntry, start: Seconds, end: Seconds): number[] {
-    const first = Math.max(0, iterationIndexAt(entry, start) - 1);
-    const last = Math.min(entry.repeatCount, iterationIndexAt(entry, end) + 1);
-    return Array.from({length: last - first + 1}, (_, index) => first + index);
-}
-
-/**
- * Whether something from `partStart` to `partEnd` shows from `start` to `end`. Something without duration does anywhere within them, ends included,
- * so a jump that ends what an effect shows is in it.
- */
-function overlaps(partStart: Seconds, partEnd: Seconds, start: Seconds, end: Seconds): boolean {
-    if (partStart === partEnd) return start <= partStart && partStart <= end;
-    return Math.max(partStart, start) < Math.min(partEnd, end);
-}
-
-/** The offset, exactly 0 or 1 when it's that close to either. */
-function snappedToEnds(offset: number): number {
-    if (Math.abs(offset) <= iterationEndTolerance) return 0;
-    if (Math.abs(1 - offset) <= iterationEndTolerance) return 1;
-    return offset;
-}
-
-/**
- * The keyframes of one iteration through the scale by the easing, from offset `start` to `end` of it, each clamped to 0–1:
- * the first keyframe exactly at `start`, and the last exactly at `end`.
- */
-function iterationKeyframesOf(scale: NativeEffectScale, easing: Easing, start = 0, end = 1): IterationKeyframe[] {
-    const from = clamp(start, 0, 1);
-    const until = clamp(end, 0, 1);
+export function iterationKeyframesOf(scale: NativeEffectScale, easing: Easing, windowStart = 0, windowEnd = 1): NativeKeyframe[] {
+    const from = clamp(windowStart, 0, 1);
+    const until = clamp(windowEnd, 0, 1);
     const windowEasing = from === 0 && until === 1 ? easing : easing.segment(from, until);
-    const offsetOf = (windowOffset: number) => lerp(from, until, windowOffset);
 
-    const keyframes: IterationKeyframe[] = [];
+    const keyframes: NativeKeyframe[] = [];
     for (const piece of keyframedPiecesOf(scale, windowEasing)) {
-        addJoined(keyframes, {offset: offsetOf(piece.startOffset), value: piece.startValue, ...(piece.easing && {easing: piece.easing})}, keyframe => keyframe.offset);
-        keyframes.push({offset: offsetOf(piece.endOffset), value: piece.endValue});
+        addJoined(keyframes, {offset: piece.startOffset, value: piece.startValue, ...(piece.easing && {easing: piece.easing})}, keyframe => keyframe.offset);
+        keyframes.push({offset: piece.endOffset, value: piece.endValue});
     }
     return keyframes;
 }
