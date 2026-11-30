@@ -80,20 +80,6 @@ export class ResolvedTrackItem implements MissingValuesResolvedEntry<string> {
         return !repeatsForever(this);
     }
 
-    /** The value its first iteration starts on. */
-    get startValue(): string {
-        const {scale, easing} = flippedForIteration<ResolvedTrackItem>(this, 0, this.runFlip);
-        return scale.valueAt(easing.startProgress);
-    }
-
-    /** The value its last iteration ends on; it must end. */
-    get endValue(): string {
-        if (!this.ends)
-            throw new Error("A resolved track item that repeats forever never ends, so it has no end value. Check `ends` first.");
-        const {scale, easing} = flippedForIteration<ResolvedTrackItem>(this, this.repeatCount, this.runFlip);
-        return scale.valueAt(easing.endProgress);
-    }
-
     valueAt(time: Seconds): string | undefined {
         if ((time < this.start && !this.holdsBefore) || (time >= this.end && !this.holdsAfter)) return undefined;
         return this.clampedValueAt(time);
@@ -189,7 +175,7 @@ export class ResolvedTrackGroup implements MissingValuesResolvedEntry<string> {
     }
 
     valueAt(time: Seconds): string | undefined {
-        if ((time < showsFrom<ResolvedTrackGroup>(this, 0, this.runFlip) && !this.holdsBefore) || (time >= this.end && !this.holdsAfter)) return undefined;
+        if ((time < showsFrom(flippedForIteration<ResolvedTrackGroup>(this, 0, this.runFlip)) && !this.holdsBefore) || (time >= this.end && !this.holdsAfter)) return undefined;
         return this.clampedValueAt(time);
     }
 

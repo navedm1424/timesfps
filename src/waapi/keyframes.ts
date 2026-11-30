@@ -80,21 +80,6 @@ function offsetKeyframesOf(timedKeyframes: readonly TimedKeyframe[], duration: S
 }
 
 /**
- * The keyframes of an iteration through the scale by the easing, with the easing on the effect, when it's one WAAPI takes as it is and the scale's stops lie within 0–1:
- * the stops, as linear keyframes; undefined otherwise.
- */
-export function keyframesWithEffectEasingOf(scale: NativeEffectScale, easing: Easing): { easing: NativeEasing; keyframes: NativeKeyframe[] } | undefined {
-    if (!easing.isWhole || easing instanceof SpringEasing || !scale.stopOffsets.every(offset => offset >= 0 && offset <= 1)) return undefined;
-    return {easing: wholeNativeEasingOf(easing), keyframes: scale.stopOffsets.map(offset => ({offset, value: scale.valueAt(offset)}))};
-}
-
-function wholeNativeEasingOf(easing: Easing): NativeEasing {
-    if (easing instanceof CubicBezierEasing) return {type: 'cubic-bezier', definition: easing.params};
-    if (easing instanceof StepsEasing) return {type: 'steps', definition: easing.params};
-    return {type: 'linear'};
-}
-
-/**
  * The keyframes of one iteration through the scale by the easing, from offset `windowStart` to `windowEnd` of it, each clamped to 0–1,
  * at offsets of that window: the first exactly at 0, and the last exactly at 1.
  */

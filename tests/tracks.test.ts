@@ -982,7 +982,7 @@ describe("NativeEffectsResolver values passed through", () => {
     const textsOf = (effect: NativeEffect) => effect.keyframes.map(({value}) => value);
     const resolvedWith = (timing: AnimationTiming, values: AnimationValues) => animationTracksOf(timing, values, [element]).get(element)!;
 
-    it("passes values through as text when the easing is on the effect", () => {
+    it("passes values through as text when the easing is split at the stops", () => {
         const [effect] = resolvedWith(AnimationTiming.of({duration: 1, easing: 'easeOut'}), {color: {0: 'red', 0.5: 'white', 1: 'blue'}}).color!;
         expect(textsOf(effect!)).toEqual(['red', 'white', 'blue']);
     });

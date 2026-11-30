@@ -63,7 +63,7 @@ class UnresolvedTrackEntry implements MissingValuesUnresolvedEntry<string, Resol
 
 /** Throws for an entry that holds before while another starts before it: WAAPI would hold it over that one. */
 function requireOnlyFirstHoldsBefore(entries: readonly ResolvedTrackEntry[]): void {
-    const startOf = (entry: ResolvedTrackEntry) => showsFrom(entry, 0, undefined);
+    const startOf = (entry: ResolvedTrackEntry) => showsFrom(entry);
     const firstStart = Math.min(...entries.map(startOf));
     if (entries.some(entry => entry.holdsBefore && startOf(entry) > firstStart))
         throw new Error("WAAPI holds an effect's start value before it starts only when no effect on its track starts earlier, but one that holds before starts after another. Hold only the first effect before.");

@@ -1,19 +1,12 @@
 import type {Easing} from "../easing.ts";
 import type {Seconds} from "../types.ts";
-import {
-    flippedForIteration,
-    iterationFlipOf,
-    iterationIndexAt,
-    iterationStartOf,
-    showsFrom,
-    showsUntil
-} from "./entry-iterations.ts";
-import {composedFlip, type Flip} from "./flips.ts";
+import {iterationsOf} from "./entry-iterations.ts";
+import type {Flip} from "./flips.ts";
 import {groupPartsOf} from "./group-layout.ts";
-import {type EffectKeyframes, keyframesWithEffectEasingOf, merge, type NativeKeyframe} from "./keyframes.ts";
+import {type EffectKeyframes, merge, type NativeKeyframe} from "./keyframes.ts";
 import type {NativeEasing} from "./native-easing.ts";
 import type {NativeEffectScale} from "./native-effect-scale.ts";
-import {type ResolvedTrackEntry, type ResolvedTrackGroup, ResolvedTrackItem} from "./resolved-track-entries.ts";
+import {type ResolvedTrackEntry, ResolvedTrackItem} from "./resolved-track-entries.ts";
 
 /** One WAAPI effect on one property. */
 export interface NativeEffect {
@@ -32,89 +25,80 @@ export interface NativeEffect {
 /** The keyframes of an iteration through the scale by the easing, from offset `windowStart` to `windowEnd` of it, at offsets of that window. */
 export type KeyframesGenerator = (scale: NativeEffectScale, easing: Easing, windowStart: number, windowEnd: number) => readonly NativeKeyframe[];
 
-/**
- * Makes the effects WAAPI plays a resolved track entry as, each iteration's keyframes from `generateKeyframes`, but for one whole iteration of an item
- * whose easing goes on the effect.
- */
+/** Makes the effects WAAPI plays a resolved track entry as, each iteration's keyframes from `generateKeyframes`. */
 export class NativeEffectFactory {
     constructor(private readonly generateKeyframes: KeyframesGenerator) {}
 
-    /**
-     * The effects WAAPI plays the entry as. WAAPI's iterations repeat the same keyframes back to back and can only flip their time,
-     * so they repeat the entry's iteration as it is only when what it shows takes the whole of it, it has no repeat delay, and it doesn't oscillate in values.
-     * Otherwise each WAAPI iteration also lays out what they can't: the hold until the next iteration, and, in an oscillation, the flipped iteration
-     * after it with its own hold. Repeating that up to the entry's end would hold past it, so the last iteration, or the last pair, is an effect of its own.
-     * The first effect holds before it when the entry does, and every effect holds after it when the entry does.
-     */
+    /** The effects WAAPI plays the entry as, laid out as below. The first holds before it when the entry does, and every one holds after it when the entry does. */
     create(entry: ResolvedTrackEntry): NativeEffect[] {
-        const {repeatCount, repeatDelay, oscillate, ends} = entry;
-        const iterationCount = repeatCount + 1;
-        // iteration
-        if (repeatCount === 0)
-            return [this.builderOf(entry).build()];
+        return this.layoutOf(entry).map((builder, index) => builder
+            .fill(fillOf(index === 0 && entry.holdsBefore, entry.holdsAfter))
+            .name(entry.name)
+            .build());
+    }
 
-        // iteration × iterationCount, alternating when it oscillates in time
-        const showsWholeIteration = entry.startGap === 0 && entry.endGap === 0;
-        if (oscillate !== 'values' && repeatDelay === 0 && showsWholeIteration)
-            return [this.builderOf(entry).iterations(iterationCount).direction(oscillate === 'time' ? 'alternate' : 'normal').build()];
+    /**
+     * The builders of the entry's effects, in order, each with its keyframes, delay, iterations and direction.
+     * WAAPI's iterations repeat the same keyframes back to back
+     * and can only flip their time, so they repeat the entry's iteration as it is only when what it shows takes the whole of it, it has no repeat delay,
+     * and it doesn't oscillate in values. Otherwise each WAAPI iteration also lays out what they can't: the hold until the next iteration, and, in an oscillation,
+     * the flipped iteration after it with its own hold. Repeating that up to the entry's end would hold past it, so the last iteration, or the last pair,
+     * is an effect of its own. Each effect starts where what its first iteration shows does.
+     */
+    private layoutOf(entry: ResolvedTrackEntry): NativeEffectBuilder[] {
+        const {start, iterationDuration, repeatCount, repeatDelay, oscillate, ends, startGap, endGap} = entry;
+        const iteration = this.effectKeyframesOf(entry, undefined);
 
-        // [iteration+hold] × repeatCount, then the last iteration on its own; [iteration+hold] × ∞ when repeating forever
-        if (!oscillate) {
-            const repeating = this.builderOf(entry).iterations(repeatCount).build();
-            return ends ? [repeating, this.builderOf(entry, -1).build()] : [repeating];
+        function calcDelay(iterationsBefore: number = 0) {
+            return start + iterationsBefore * (iterationDuration + repeatDelay) + startGap;
         }
 
-        const repeatingPair = this.builderOf(entry, 0, 2);
+        // [iteration]
+        if (repeatCount === 0)
+            return [NativeEffectBuilder.of(iteration).delay(calcDelay())];
+
+        // [iteration] × (repeatCount+1), alternating when it oscillates in time
+        if (oscillate !== 'values' && repeatDelay === 0 && startGap === 0 && endGap === 0)
+            return [
+                NativeEffectBuilder.of(iteration).delay(calcDelay())
+                    .iterations(repeatCount + 1)
+                    .direction(oscillate === 'time' ? 'alternate' : 'normal')
+            ];
+
+        // [iteration+hold] × repeatCount; [iteration], delayed
+        // [iteration+hold] × ∞ when repeating forever
+        if (!oscillate) {
+            const repeating = NativeEffectBuilder
+                .of(merge(iteration, holdBetween(entry, entry)))
+                .delay(calcDelay()).iterations(repeatCount);
+            return ends ? [repeating, NativeEffectBuilder.of(iteration).delay(calcDelay(repeatCount))] : [repeating];
+        }
+
+        const flippedEntry = entry.flipped(oscillate);
+        const flipped = this.effectKeyframesOf(flippedEntry, oscillate);
+        const holdBeforeFlipped = holdBetween(entry, flippedEntry);
+        const repeatingPair = NativeEffectBuilder.of(merge(iteration, holdBeforeFlipped, flipped, holdBetween(flippedEntry, entry))).delay(calcDelay());
+
         // [iteration+hold, flipped+hold] × ∞
         if (!ends)
-            return [repeatingPair.iterations(Infinity).build()];
+            return [repeatingPair.iterations(Infinity)];
 
-        // [iteration+hold, flipped+hold] × repeatCount/2, then the last iteration on its own
-        if (iterationCount % 2 === 1)
-            return [repeatingPair.iterations(repeatCount / 2).build(), this.builderOf(entry, -1).build()];
+        // [iteration+hold, flipped+hold] × repeatCount/2; [iteration], delayed
+        if (repeatCount % 2 === 0)
+            return [repeatingPair.iterations(repeatCount / 2), NativeEffectBuilder.of(iteration).delay(calcDelay(repeatCount))];
 
-        // [iteration+hold, flipped] on its own
-        if (iterationCount === 2)
-            return [repeatingPair.build()];
-
-        // [iteration+hold, flipped+hold] × (repeatCount−1)/2, then [iteration+hold, flipped] on its own
-        return [repeatingPair.iterations((repeatCount - 1) / 2).build(), this.builderOf(entry, -2, 2).build()];
+        // [iteration+hold, flipped+hold] × (repeatCount−1)/2, if any; [iteration+hold, flipped], delayed
+        const last = NativeEffectBuilder
+            .of(merge(iteration, holdBeforeFlipped, flipped))
+            .delay(calcDelay(repeatCount - 1));
+        return repeatCount > 1 ? [repeatingPair.iterations((repeatCount - 1) / 2), last] : [last];
     }
 
-    /**
-     * A builder of the effect that plays `count` of the entry's iterations, starting with iteration `from`: from where the first starts showing to where the last stops,
-     * each holding its end value until the next one starts showing, except the entry's last, which has none after it.
-     * A negative `from` counts back from the entry's last iteration: -1 is its last, and -2 the one before it. `from` defaults to the first iteration, and `count` to one.
-     * The effect holds before it when it starts with the entry's first iteration and the entry does, and after it when the entry does.
-     * Throws for a `count` that isn't a positive whole number, and for iterations the entry doesn't have.
-     */
-    private builderOf(entry: ResolvedTrackEntry, from = 0, count = 1): NativeEffectBuilder {
-        if (!Number.isInteger(count) || count < 1)
-            throw new Error(`A native effect plays a positive whole number of an entry's iterations, but was asked for ${count}. Ask for a whole number of them, 1 or more.`);
-
-        const first = iterationIndexOf(entry, from);
-        const last = first + count - 1;
-        return this.iterationsBuilderOf(entry, first, last)
-            .fill(fillOf(first === 0 && entry.holdsBefore, entry.holdsAfter))
-            .name(entry.name);
-    }
-
-    /**
-     * A builder of the effect with the timing and keyframes of the entry's iterations from `first` to `last`: from where the first starts showing
-     * to where the last stops, its end value held until the next one starts showing, when there is one.
-     * One whole iteration of an item with nothing held after it keeps its easing on the effect where WAAPI takes it as it is.
-     */
-    private iterationsBuilderOf(entry: ResolvedTrackEntry, first: number, last: number): NativeEffectBuilder {
-        const shownFrom = showsFrom(entry, first, undefined);
-        const shownUntil = showsUntil(entry, last, undefined);
-        const heldUntil = last === entry.repeatCount ? shownUntil : showsFrom(entry, last + 1, undefined);
-        if (first === last && heldUntil <= shownUntil) {
-            const builderWithEffectEasing = builderWithEffectEasingOf(entry, first);
-            if (builderWithEffectEasing) return builderWithEffectEasing;
-        }
-
-        const pieces = piecesOf(entry, undefined, shownFrom, shownUntil, 0);
-        return NativeEffectBuilder.of(this.keyframesOf(pieces, shownFrom, heldUntil)).delay(shownFrom);
+    /** The keyframes of what shows in one iteration of the entry, which is flipped by `runFlip` as a whole: from where it starts showing to where it stops. */
+    private effectKeyframesOf(entry: ResolvedTrackEntry, runFlip: Flip | undefined): EffectKeyframes {
+        const visibleStart = entry.start + entry.startGap;
+        const visibleEnd = entry.start + entry.iterationDuration - entry.endGap;
+        return this.keyframesOf(iterationPiecesOf(entry, runFlip, visibleStart, visibleEnd, entry.start), visibleStart, visibleEnd);
     }
 
     /** The pieces' keyframes, one after another until `end`, the first starting at `start`; each gap between them or after them holds the value before it. */
@@ -145,9 +129,16 @@ const nativeEffectDefaults = {delay: 0, iterations: 1, direction: 'normal', fill
 class NativeEffectBuilder {
     private constructor(private readonly effect: NativeEffect) {}
 
-    /** A builder of the effect that plays `keyframes` over their duration. */
+    /**
+     * A builder of the effect that plays `keyframes` over their duration. Two keyframes, the first easing into the second, put that easing on the effect,
+     * where WAAPI eases what a fill holds before it too, as a jump-start steps easing's first jump.
+     */
     static of({keyframes, duration}: EffectKeyframes): NativeEffectBuilder {
-        return new NativeEffectBuilder({...nativeEffectDefaults, keyframes, duration});
+        const [first, last, ...rest] = keyframes;
+        if (!first?.easing || !last || rest.length > 0) return new NativeEffectBuilder({...nativeEffectDefaults, keyframes, duration});
+
+        const {easing, ...linearFirst} = first;
+        return new NativeEffectBuilder({...nativeEffectDefaults, keyframes: [linearFirst, last], duration, easing});
     }
 
     delay(delay: Seconds): this {
@@ -167,11 +158,6 @@ class NativeEffectBuilder {
 
     fill(fill: FillMode): this {
         this.effect.fill = fill;
-        return this;
-    }
-
-    easing(easing: NativeEasing): this {
-        this.effect.easing = easing;
         return this;
     }
 
@@ -211,90 +197,62 @@ const iterationEndTolerance = 1e-9;
 /** How far apart two pieces may be and still meet: a piece's end, its start plus its duration, may land a hair off where the next one starts. */
 const meetingTolerance = 1e-9;
 
-/** The index of the entry's iteration `index` stands for, counting back from the last when it's negative. Throws for a negative index when the entry repeats forever, and for one counted back past the first. */
-function iterationIndexOf(entry: ResolvedTrackEntry, index: number): number {
-    if (index >= 0) return index;
-
-    if (!entry.ends)
-        throw new Error(`A native effect counts negative iterations back from the entry's last, but this entry repeats forever, so it has no last iteration to count iteration ${index} back from. Ask for iterations from its first on.`);
-
-    const iterationCount = entry.repeatCount + 1;
-    if (index < -iterationCount)
-        throw new Error(`A native effect counts negative iterations back from the entry's last, but this entry has ${iterationCount}, so iteration ${index} counts back past its first. Ask for iterations from -${iterationCount} on.`);
-    return iterationCount + index;
-}
-
-/** A builder of the effect of the item's iteration at `index` with its easing on the effect, when WAAPI takes it as it is; undefined otherwise, and for a group. */
-function builderWithEffectEasingOf(entry: ResolvedTrackEntry, index: number): NativeEffectBuilder | undefined {
-    if (!(entry instanceof ResolvedTrackItem) || entry.iterationDuration === 0) return undefined;
-
-    const {scale, easing} = flippedForIteration(entry, index, undefined);
-    const withEffectEasing = keyframesWithEffectEasingOf(scale, easing);
-    if (!withEffectEasing) return undefined;
-    return NativeEffectBuilder.of({keyframes: withEffectEasing.keyframes, duration: entry.iterationDuration})
-        .easing(withEffectEasing.easing)
-        .delay(iterationStartOf(entry, index));
+/** How long `before`'s iteration's end value holds until what `after`'s iteration, the next one, shows starts: the gaps around the repeat delay, and the delay. */
+function holdBetween(before: ResolvedTrackEntry, after: ResolvedTrackEntry): Seconds {
+    return before.endGap + before.repeatDelay + after.startGap;
 }
 
 /**
- * What the entry shows from `start` to `end`, at its own times plus `shift`, flipped by `runFlip` as a whole, in time order: clips of its items' iterations,
- * and, where it shows nothing yet, a hold of what it shows first. A gap between two pieces holds the value before it.
+ * What one iteration of the entry, which is flipped by `runFlip` as a whole, shows from `start` to `end`, the iteration starting at `iterationStart`, in time order:
+ * an item's clip, or the pieces of each part of a group's iteration that shows then, through the part's entry. A part without duration shows anywhere within them, ends included.
  */
-function piecesOf(entry: ResolvedTrackEntry, runFlip: Flip | undefined, start: Seconds, end: Seconds, shift: Seconds): Piece[] {
-    const shown = entry instanceof ResolvedTrackItem ? itemClipsOf(entry, runFlip, start, end, shift) : groupPiecesOf(entry, runFlip, start, end, shift);
+function iterationPiecesOf(entry: ResolvedTrackEntry, runFlip: Flip | undefined, start: Seconds, end: Seconds, iterationStart: Seconds): Piece[] {
+    if (entry instanceof ResolvedTrackItem) return itemClipOf(entry, start, end, iterationStart);
+
+    const shift = iterationStart - entry.start;
+    return groupPartsOf(entry.entries, runFlip).flatMap(part => {
+        const partStart = part.start + shift;
+        const partEnd = part.end + shift;
+        if (!overlaps(partStart, partEnd, start, end)) return [];
+        return runPiecesOf(part.entry, runFlip, Math.max(partStart, start), Math.min(partEnd, end), shift);
+    });
+}
+
+/**
+ * What the entry's run, which is flipped by `runFlip` as a whole, shows from `start` to `end`, at its own times plus `shift`, in time order: what each of its iterations shows,
+ * each as it plays, and, where it shows nothing yet, a hold of what it shows first. A gap between two pieces holds the value before it.
+ */
+function runPiecesOf(entry: ResolvedTrackEntry, runFlip: Flip | undefined, start: Seconds, end: Seconds, shift: Seconds): Piece[] {
+    const shown = iterationsOf(entry, runFlip).flatMap(iteration => {
+        const iterationStart = iteration.start + shift;
+        if (!mayShowWithin(iterationStart, iterationStart + entry.iterationDuration, start, end)) return [];
+        return iterationPiecesOf(iteration.entry, iteration.runFlip, start, end, iterationStart);
+    });
     const shownFrom = shown[0]?.start ?? end;
     if (shown.length && shownFrom <= start) return shown;
     return [{start, duration: shownFrom - start, value: entry.clampedValueAt(start - shift)}, ...shown];
 }
 
 /**
- * What of each of the item's iterations runs from `start` to `end`, at its own times plus `shift`, flipped by `runFlip` as a whole.
- * A window's offset at the iteration's own ends is exactly 0 or 1. An item without duration jumps from its start value to its end value
- * when that's within the range, ends included, so a jump that ends what an effect shows is in it.
+ * What of the item's iteration starting at `iterationStart` runs from `start` to `end`: none, or a clip of its window there. A window's offset at the iteration's own ends is exactly 0 or 1.
+ * An item without duration jumps from its start value to its end value when that's within them, ends included, so a jump that ends what an effect shows is in it.
  */
-function itemClipsOf(item: ResolvedTrackItem, runFlip: Flip | undefined, start: Seconds, end: Seconds, shift: Seconds): Clip[] {
-    const {iterationDuration} = item;
-    if (iterationDuration === 0) {
-        const time = item.start + shift;
-        const {scale, easing} = flippedForIteration(item, 0, runFlip);
-        return overlaps(time, time, start, end) ? [{start: time, duration: 0, scale, easing, windowStart: 0, windowEnd: 1}] : [];
-    }
+function itemClipOf(item: ResolvedTrackItem, start: Seconds, end: Seconds, iterationStart: Seconds): Clip[] {
+    const {iterationDuration, scale, easing} = item;
+    if (iterationDuration === 0)
+        return overlaps(iterationStart, iterationStart, start, end) ? [{start: iterationStart, duration: 0, scale, easing, windowStart: 0, windowEnd: 1}] : [];
 
-    return iterationIndicesAround(item, start - shift, end - shift).flatMap((index): Clip[] => {
-        const iterationStart = iterationStartOf(item, index) + shift;
-        const clipStart = Math.max(start, iterationStart);
-        const clipEnd = Math.min(end, iterationStart + iterationDuration);
-        if (clipEnd <= clipStart) return [];
+    const clipStart = Math.max(start, iterationStart);
+    const clipEnd = Math.min(end, iterationStart + iterationDuration);
+    if (clipEnd <= clipStart) return [];
 
-        const {scale, easing} = flippedForIteration(item, index, runFlip);
-        const offsetOf = (time: Seconds) => snappedToEnds((time - iterationStart) / iterationDuration);
-        return [{start: clipStart, duration: clipEnd - clipStart, scale, easing, windowStart: offsetOf(clipStart), windowEnd: offsetOf(clipEnd)}];
-    });
+    const offsetOf = (time: Seconds) => snappedToEnds((time - iterationStart) / iterationDuration);
+    return [{start: clipStart, duration: clipEnd - clipStart, scale, easing, windowStart: offsetOf(clipStart), windowEnd: offsetOf(clipEnd)}];
 }
 
-/**
- * What of each part of each of the group's iterations shows from `start` to `end`, at its own times plus `shift`, flipped by `runFlip` as a whole,
- * through the part's entry's pieces. A part without duration shows anywhere within the range, ends included.
- */
-function groupPiecesOf(group: ResolvedTrackGroup, runFlip: Flip | undefined, start: Seconds, end: Seconds, shift: Seconds): Piece[] {
-    return iterationIndicesAround(group, start - shift, end - shift).flatMap(index => {
-        const iterationGroup = flippedForIteration(group, index, runFlip);
-        const iterationRunFlip = composedFlip(runFlip, iterationFlipOf(group, index, runFlip));
-        const iterationShift = shift + iterationStartOf(group, index) - group.start;
-        return groupPartsOf(iterationGroup.entries, iterationRunFlip).flatMap(part => {
-            const partStart = part.start + iterationShift;
-            const partEnd = part.end + iterationShift;
-            if (!overlaps(partStart, partEnd, start, end)) return [];
-            return piecesOf(part.entry, iterationRunFlip, Math.max(partStart, start), Math.min(partEnd, end), iterationShift);
-        });
-    });
-}
-
-/** The indices of the entry's iterations that may run from `start` to `end`: the ones there, and one either side, since rounding may land a time in the next. */
-function iterationIndicesAround(entry: ResolvedTrackEntry, start: Seconds, end: Seconds): number[] {
-    const first = Math.max(0, iterationIndexAt(entry, start) - 1);
-    const last = Math.min(entry.repeatCount, iterationIndexAt(entry, end) + 1);
-    return Array.from({length: last - first + 1}, (_, index) => first + index);
+/** Whether an iteration from `iterationStart` to `iterationEnd` may show anything from `start` to `end`, ends included for a jump there; one that can't is skipped. */
+function mayShowWithin(iterationStart: Seconds, iterationEnd: Seconds, start: Seconds, end: Seconds): boolean {
+    return iterationStart <= end && iterationEnd >= start;
 }
 
 /**
