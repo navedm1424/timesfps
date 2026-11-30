@@ -1,5 +1,5 @@
 import type {Seconds} from "../types.ts";
-import {keyframesOf, keyframesWithEffectEasingOf, NativeKeyframesBuilder, type NativeKeyframe} from "./keyframes.ts";
+import {keyframesOf, keyframesWithEffectEasingOf, type NativeKeyframe, NativeKeyframesBuilder} from "./keyframes.ts";
 import type {NativeEasing} from "./native-easing.ts";
 import {type ResolvedTrackEntry, ResolvedTrackItem} from "./resolved-track-entries.ts";
 
@@ -17,6 +17,49 @@ export interface NativeEffect {
     name: string | undefined;
 }
 
+const nativeEffectDefaults = {iterations: 1, direction: 'normal', easing: {type: 'linear'}} satisfies Partial<NativeEffect>;
+
+/** Collects a native effect's properties, then builds it. Its iterations, direction and easing default to one, normal and linear. */
+class NativeEffectBuilder {
+    private constructor(private readonly effect: NativeEffect) {}
+
+    /**
+     * A builder of the effect that plays `count` of the entry's iterations, starting with iteration `from`: from where the first starts showing to where the last stops,
+     * each holding its end value until the next one starts showing, except the entry's last, which has none after it.
+     * A negative `from` counts back from the entry's last iteration: -1 is its last, and -2 the one before it. `from` defaults to the first iteration, and `count` to one.
+     * One whole iteration of an item with nothing held after it keeps its easing on the effect where WAAPI takes it as it is.
+     * The effect holds before it when it starts with the entry's first iteration and the entry does, and after it when the entry does.
+     * Throws for a `count` that isn't a positive whole number, and for iterations the entry doesn't have.
+     */
+    static of(entry: ResolvedTrackEntry, from = 0, count = 1): NativeEffectBuilder {
+        if (!Number.isInteger(count) || count < 1)
+            throw new Error(`A native effect builder plays a positive whole number of an entry's iterations, but was asked for ${count}. Ask for a whole number of them, 1 or more.`);
+
+        const first = iterationIndexOf(entry, from);
+        const last = first + count - 1;
+        return new NativeEffectBuilder({
+            ...nativeEffectDefaults,
+            ...timingAndKeyframesOf(entry, first, last),
+            fill: fillOf(first === 0 && entry.holdsBefore, entry.holdsAfter),
+            name: entry.name
+        });
+    }
+
+    iterations(iterations: number): this {
+        this.effect.iterations = iterations;
+        return this;
+    }
+
+    direction(direction: PlaybackDirection): this {
+        this.effect.direction = direction;
+        return this;
+    }
+
+    build(): NativeEffect {
+        return {...this.effect};
+    }
+}
+
 /**
  * The effects WAAPI plays a resolved track entry as. WAAPI's iterations repeat the same keyframes back to back and can only flip their time,
  * so they repeat the entry's iteration as it is only when what it shows takes the whole of it, it has no repeat delay, and it doesn't oscillate in values.
@@ -25,74 +68,79 @@ export interface NativeEffect {
  * The first effect holds before it when the entry does, and every effect holds after it when the entry does.
  */
 export function nativeEffectsOf(entry: ResolvedTrackEntry): NativeEffect[] {
-    const {start, iterationDuration, repeatCount, repeatDelay, oscillate, holdsBefore, holdsAfter, name, ends} = entry;
+    const {start, iterationDuration, repeatCount, repeatDelay, oscillate, ends} = entry;
     const iterationCount = repeatCount + 1;
-    const effect = (
-        first: number,
-        last: number,
-        {iterations = 1, direction = 'normal', holdsUntilNext = false}: { iterations?: number; direction?: PlaybackDirection; holdsUntilNext?: boolean } = {}
-    ): NativeEffect => {
-        const fill = fillOf(first === 0 && holdsBefore, holdsAfter);
-        return {iterations, direction, fill, name, ...timingAndKeyframesOf(entry, first, last, {holdsUntilNext})};
-    };
-
-    // iteration
+    // original
+    const original = NativeEffectBuilder.of(entry);
     if (repeatCount === 0)
-        return [effect(0, 0)];
+        return [original.build()];
 
-    // iteration × iterationCount, alternating when it oscillates in time
+    // original × iterationCount, alternating when it oscillates in time
     const showsWholeIteration = entry.showsFrom(0) === start && entry.showsUntil(0) === start + iterationDuration;
     if (oscillate !== 'values' && repeatDelay === 0 && showsWholeIteration)
-        return [effect(0, 0, {iterations: iterationCount, direction: oscillate === 'time' ? 'alternate' : 'normal'})];
+        return [original.iterations(iterationCount).direction(oscillate === 'time' ? 'alternate' : 'normal').build()];
 
-    // [iteration+hold] × repeatCount, then the last iteration on its own; [iteration+hold] × ∞ when repeating forever
+    // [original+hold] × repeatCount, then the last iteration on its own; [original+hold] × ∞ when repeating forever
     if (!oscillate) {
-        const repeating = effect(0, 0, {iterations: repeatCount, holdsUntilNext: true});
-        return ends ? [repeating, effect(repeatCount, repeatCount)] : [repeating];
+        const repeating = original.iterations(repeatCount).build();
+        return ends ? [repeating, NativeEffectBuilder.of(entry, -1).build()] : [repeating];
     }
 
-    const repeatingPairs = (iterations: number) => effect(0, 1, {iterations, holdsUntilNext: true});
-
-    // [iteration+hold, flipped+hold] × ∞
+    const repeatingPair = NativeEffectBuilder.of(entry, 0, 2);
+    // [original+hold, flipped+hold] × ∞
     if (!ends)
-        return [repeatingPairs(Infinity)];
+        return [repeatingPair.iterations(Infinity).build()];
 
-    // [iteration+hold, flipped+hold] × repeatCount/2, then the last iteration on its own
+    // [original+hold, flipped+hold] × repeatCount/2, then the last iteration on its own
     if (iterationCount % 2 === 1)
-        return [repeatingPairs(repeatCount / 2), effect(repeatCount, repeatCount)];
+        return [repeatingPair.iterations(repeatCount / 2).build(), NativeEffectBuilder.of(entry, -1).build()];
 
-    // [iteration+hold, flipped] on its own
+    // [original+hold, flipped] on its own
     if (iterationCount === 2)
-        return [effect(0, 1)];
+        return [repeatingPair.build()];
 
-    // [iteration+hold, flipped+hold] × (repeatCount−1)/2, then [iteration+hold, flipped] on its own
-    return [repeatingPairs((repeatCount - 1) / 2), effect(repeatCount - 1, repeatCount)];
+    // [original+hold, flipped+hold] × (repeatCount−1)/2, then [original+hold, flipped] on its own
+    return [repeatingPair.iterations((repeatCount - 1) / 2).build(), NativeEffectBuilder.of(entry, -2, 2).build()];
+}
+
+/** The index of the entry's iteration `index` stands for, counting back from the last when it's negative. Throws for a negative index when the entry repeats forever, and for one counted back past the first. */
+function iterationIndexOf(entry: ResolvedTrackEntry, index: number): number {
+    if (index >= 0) return index;
+
+    if (!entry.ends)
+        throw new Error(`A native effect builder counts negative iterations back from the entry's last, but this entry repeats forever, so it has no last iteration to count iteration ${index} back from. Ask for iterations from its first on.`);
+
+    const iterationCount = entry.repeatCount + 1;
+    if (index < -iterationCount)
+        throw new Error(`A native effect builder counts negative iterations back from the entry's last, but this entry has ${iterationCount}, so iteration ${index} counts back past its first. Ask for iterations from -${iterationCount} on.`);
+    return iterationCount + index;
 }
 
 /**
- * The delay, duration, easing and keyframes of an effect that plays the entry's iterations from `first` to `last`: from where the first starts showing
- * to where the last stops, or, with `holdsUntilNext`, to where the one after it starts showing, its end value held until then.
- * One whole iteration of an item keeps its easing on the effect where WAAPI takes it as it is.
+ * The delay, duration and keyframes of an effect that plays the entry's iterations from `first` to `last`, and its easing when it goes on the effect:
+ * from where the first starts showing to where the last stops, its end value held until the next one starts showing, when there is one.
  */
 function timingAndKeyframesOf(
     entry: ResolvedTrackEntry,
     first: number,
-    last: number,
-    {holdsUntilNext}: { holdsUntilNext: boolean }
-): Pick<NativeEffect, 'delay' | 'duration' | 'easing' | 'keyframes'> {
-    if (entry instanceof ResolvedTrackItem && entry.iterationDuration > 0 && first === last && !holdsUntilNext) {
+    last: number
+): Pick<NativeEffect, 'delay' | 'duration' | 'keyframes'> & Partial<Pick<NativeEffect, 'easing'>> {
+    const shownUntil = entry.showsUntil(last);
+    const heldUntil = last === entry.repeatCount ? shownUntil : entry.showsFrom(last + 1);
+    const holdsAfterLast = heldUntil > shownUntil;
+    if (entry instanceof ResolvedTrackItem && entry.iterationDuration > 0 && first === last && !holdsAfterLast) {
         const {start, scale, easing} = entry.iteration(first);
         const withEffectEasing = keyframesWithEffectEasingOf(scale, easing);
         if (withEffectEasing) return {delay: start, duration: entry.iterationDuration, ...withEffectEasing};
     }
 
-    const builder = new NativeKeyframesBuilder().add(keyframesOf(entry, entry.showsFrom(first), entry.showsUntil(last)));
-    if (holdsUntilNext) builder.holdUntil(entry.showsFrom(last + 1));
-    return {easing: {type: 'linear'}, ...builder.build()};
+    return new NativeKeyframesBuilder().add(keyframesOf(entry, entry.showsFrom(first), shownUntil)).holdUntil(heldUntil).build();
 }
 
 /** Backwards when it holds before, forwards when it holds after. */
 function fillOf(holdsBefore: boolean, holdsAfter: boolean): FillMode {
-    if (holdsBefore) return holdsAfter ? 'both' : 'backwards';
-    return holdsAfter ? 'forwards' : 'none';
+    return holdsBefore && holdsAfter ? "both"
+        : holdsBefore ? "backwards"
+            : holdsAfter ? "forwards"
+                : "none";
 }

@@ -671,7 +671,7 @@ Every error has the type of what went wrong:
 | `src/waapi/missing-values.ts` | `resolveMissingValues`, `MissingValuesUnresolvedEntry` and `MissingValuesResolvedEntry`: the value underneath each missing value of entries laid over each other, as a pure algorithm on those two interfaces |
 | `src/waapi/native-effect-scale.ts` | `NativeEffectScale` and `ScaleStop`: one property's values on one element at offsets of an easing's progress, as CSS text |
 | `src/waapi/resolved-track-entries.ts` | `ResolvedTrackItem` and `ResolvedTrackGroup`, either one a `ResolvedTrackEntry`: track entries with their missing values resolved, their values at a time, where each iteration shows, their flipped versions (`Flip`), an item's iterations (`ItemIteration`) and a group's parts (`GroupPart`) |
-| `src/waapi/native-effect.ts` | `NativeEffect` and `nativeEffectsOf`: a resolved track entry into its effects, natively repeated or laid out in keyframes |
+| `src/waapi/native-effect.ts` | `NativeEffect` and `nativeEffectsOf`: a resolved track entry into its effects, natively repeated or laid out in keyframes, each built by the internal `NativeEffectBuilder` |
 | `src/waapi/keyframes.ts` | `keyframesOf`, `keyframesWithEffectEasingOf`, `NativeKeyframesBuilder`, `TimedKeyframe` and `NativeKeyframe`: resolved entries into native keyframes and easings |
 | `src/waapi/native-easing.ts` | `NativeEasing` and its CSS form |
 | `src/waapi/spring-fit.ts` | Fitting a spring easing with cubic Bézier segments that match its slope and curvature at both ends |
@@ -893,7 +893,11 @@ That's the **value underneath**: what WAAPI shows there, the topmost effect that
 
 **Holds it plays.** An entry's hold before would show over every effect under it that starts earlier, and playing it only once those end would take merging them. So the resolver throws for an entry that holds before and starts after another (`requireOnlyFirstHoldsBefore`), and `ResolvedTrackGroup.of` for an entry of a group that holds before. The tracks stage gives neither.
 
-**Native effects** (`src/waapi/native-effect.ts`). `nativeEffectsOf(entry)` gives a resolved entry's effects (native layout, below), each one playing its iterations from `first` to `last` (`timingAndKeyframesOf(entry, first, last, {holdsUntilNext})`): the effect's delay is where the first one starts showing, and its duration runs to where the last one stops (`showsFrom`, `showsUntil`). With `holdsUntilNext`, the last one's end value is held too, until the iteration after it starts showing, so a WAAPI iteration lasts exactly its period, or two for a pair.
+**Native effects** (`src/waapi/native-effect.ts`). `nativeEffectsOf(entry)` gives a resolved entry's effects (native layout, below), each built by a `NativeEffectBuilder`. `NativeEffectBuilder.of(entry, from, count)` starts the effect that plays `count` of the entry's iterations, starting with iteration `from`:
+- **Indices.** A negative `from` counts back from the entry's last iteration: -1 is its last, and -2 the one before it (`iterationIndexOf`). `from` defaults to 0 and `count` to 1. It throws for a `count` that isn't a positive whole number, for a negative `from` on an entry that repeats forever, for one counted back past the first, and for iterations the entry doesn't have.
+- **Timing and keyframes** (`timingAndKeyframesOf`). The effect's delay is where the first iteration starts showing, and its duration runs to where the last one stops (`showsFrom`, `showsUntil`). Each iteration holds its end value until the next one starts showing, except the entry's last, which has none after it, so a WAAPI iteration lasts exactly its period, or two for a pair.
+- **Fill and name** come from the entry (fills, below).
+- **The rest.** `iterations(…)` and `direction(…)` default to 1 and `normal`, and the easing is linear unless it goes on the effect (§5.7). `build()` gives the effect.
 
 **Native layout** (`nativeEffectsOf`). For an entry whose iteration shows from `a` to `b`, in iterations of `L` with a repeat delay `d`, the period is `P = L + d`:
 
@@ -907,9 +911,9 @@ That's the **value underneath**: what WAAPI shows there, the topmost effect that
 | Oscillating, two iterations | [iteration + hold, flipped] on its own |
 | Oscillating, even iteration count | [iteration + hold, flipped + hold] × (repeatCount−1)/2, then [iteration + hold, flipped] on its own |
 
-WAAPI's iterations repeat the same keyframes back to back and can only flip their time, which is why only the second case repeats the iteration as it is. In the others, each WAAPI iteration also lays out the hold until the next iteration and, in an oscillation, the flipped iteration after it with its own hold. Repeating that up to the entry's end would hold past it, so the last iteration, or the last pair, is an effect of its own: the last iteration never ends with a hold. The holds between iterations, `[endHold + repeatDelay + startHold]`, are in the keyframes (`holdsUntilNext`). Each effect starts where its first iteration does, after the outermost definition starts.
+WAAPI's iterations repeat the same keyframes back to back and can only flip their time, which is why only the second case repeats the iteration as it is. In the others, each WAAPI iteration also lays out the hold until the next iteration and, in an oscillation, the flipped iteration after it with its own hold. Repeating that up to the entry's end would hold past it, so the last iteration, or the last pair, is an effect of its own: the last iteration never ends with a hold. The holds between iterations, `[endHold + repeatDelay + startHold]`, are in the keyframes of every iteration but the entry's last. Each effect starts where its first iteration does, after the outermost definition starts.
 
-**Fills.** The first effect of an entry that holds before fills backwards, and every effect of one that holds after fills forwards.
+**Fills.** The effect that starts with the first iteration of an entry that holds before fills backwards, and every effect of one that holds after fills forwards.
 
 **Iterations without duration.** An iteration of 0 seconds starts and ends at the same time. Inside a longer effect, it's two keyframes at the same offset, its start values and then its end values, so the track jumps. An effect of 0 seconds has two keyframes: the start values at 0 and the end values at 1. WAAPI shows the start values before it, if it fills backwards, and the end values from its start time on.
 
@@ -939,7 +943,7 @@ Each syntax has two probes with different initial values. A value that the synta
 
 ### 5.7 Effects: keyframes and easings
 
-`nativeEffectsOf` gives each effect its easing and keyframes from `src/waapi/keyframes.ts`, each keyframe's value its scale's, as CSS text (§5.6).
+`NativeEffectBuilder.of` gives each effect its easing and keyframes from `src/waapi/keyframes.ts`, each keyframe's value its scale's, as CSS text (§5.6).
 
 - **On the effect.** If the effect plays one whole iteration of an item with duration, without a hold, through a whole, forward, non-spring easing and stops within 0–1 (`keyframesWithEffectEasingOf`), the easing goes on the effect and its scale's stops become linear keyframes at their progress. Native iterations with `alternate` keep it there.
 - **In the keyframes.** Otherwise the effect easing is linear, and its keyframes are the entry's from where its first iteration starts showing to where its last stops (`keyframesOf`), through a `NativeKeyframesBuilder`.
