@@ -188,10 +188,10 @@ describe("TweenStops", () => {
         expect(() => stopsOf({1.5: 1})).toThrow(RangeError);
     });
 
-    it("rejects stops that aren't one value, a list of values or values keyed by progress, and values that aren't numbers, strings or null", () => {
-        expect(() => stopsOf(null as never)).toThrow(new TypeError('"x" takes one value, a list of values or values keyed by progress, not null.'));
-        expect(() => stopsOf(undefined as never)).toThrow(new TypeError('"x" takes one value, a list of values or values keyed by progress, not undefined.'));
-        expect(() => stopsOf(true as never)).toThrow(new TypeError('"x" takes one value, a list of values or values keyed by progress, not boolean.'));
+    it("rejects stops that aren't one value, a list of values or values keyed by offset, and values that aren't numbers, strings or null", () => {
+        expect(() => stopsOf(null as never)).toThrow(new TypeError('"x" takes one value, a list of values or values keyed by offset, not null.'));
+        expect(() => stopsOf(undefined as never)).toThrow(new TypeError('"x" takes one value, a list of values or values keyed by offset, not undefined.'));
+        expect(() => stopsOf(true as never)).toThrow(new TypeError('"x" takes one value, a list of values or values keyed by offset, not boolean.'));
         expect(() => stopsOf([undefined, 1] as never)).toThrow(new TypeError('"x" has a value of type undefined at 0; values are numbers, strings, or `null` for the value underneath.'));
         expect(() => stopsOf({0.5: {}} as never)).toThrow(new TypeError('"x" has a value of type object at 0.5; values are numbers, strings, or `null` for the value underneath.'));
     });

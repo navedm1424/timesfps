@@ -1,10 +1,10 @@
 import type {CSSValue, RawTweenStops} from "./dom/mapping.ts";
-import type {Progress} from "./types.ts";
+import type {Offset} from "./types.ts";
 import {sortedEntriesOf} from "./utils/records.ts";
 
 /** A `null` value is the value underneath: at 0, as the entry starts; at 1, as it ends. */
 export interface TweenStop {
-    offset: Progress;
+    offset: Offset;
     value: CSSValue | null;
 }
 
@@ -18,8 +18,8 @@ export class TweenStops {
     /** The stops of one of the forms; a single value is the last, as in WAAPI, and a `null` between the ends is left out. */
     static of(property: string, rawStops: RawTweenStops): TweenStops {
         if (rawStops === null || !['number', 'string', 'object'].includes(typeof rawStops))
-            throw new TypeError(`"${property}" takes one value, a list of values or values keyed by progress, not ${rawStops === null ? "null" : typeof rawStops}.`);
-        const given: [Progress, CSSValue | null][] = typeof rawStops !== 'object'
+            throw new TypeError(`"${property}" takes one value, a list of values or values keyed by offset, not ${rawStops === null ? "null" : typeof rawStops}.`);
+        const given: [Offset, CSSValue | null][] = typeof rawStops !== 'object'
             ? [[1, rawStops]]
             : Array.isArray(rawStops)
                 ? listedStopsOf(rawStops)
@@ -44,7 +44,7 @@ function isStopValue(value: unknown): value is CSSValue | null {
     return value === null || typeof value === 'number' || typeof value === 'string';
 }
 
-function listedStopsOf(values: readonly (CSSValue | null)[]): [Progress, CSSValue | null][] {
+function listedStopsOf(values: readonly (CSSValue | null)[]): [Offset, CSSValue | null][] {
     if (values.length === 1) return [[1, values[0]!]];
     return values.map((value, index) => [index / (values.length - 1), value]);
 }

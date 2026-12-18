@@ -1,23 +1,23 @@
 import type {CSSValue} from "../dom/mapping.ts";
-import type {Progress} from "../types.ts";
+import type {Offset} from "../types.ts";
 import {getOrInsertComputed, partitionPoint} from "../utils/collections.ts";
 import {clamp, invLerp, lerp} from "../utils/math.ts";
 import {type AlignedNumbers, alignedNumbersOf, checkedTextOf} from "./css-values.ts";
 
-/** A value at an offset of an easing's progress. */
+/** A value at an offset. */
 export interface ScaleStop {
-    offset: Progress;
+    offset: Offset;
     value: CSSValue;
 }
 
 /** A stop with its value as checked CSS text. */
 interface TextStop {
-    offset: Progress;
+    offset: Offset;
     text: string;
 }
 
 /**
- * One property's values on one element, at offsets of an easing's progress, as CSS text.
+ * One property's values on one element, at offsets, as CSS text.
  * Between two stops, the value runs linearly with the offset, and past the outer ones it continues the nearest two.
  */
 export class NativeEffectScale {
@@ -31,12 +31,12 @@ export class NativeEffectScale {
     }
 
     /** The offsets of its stops, in order. */
-    get stopOffsets(): Progress[] {
+    get stopOffsets(): Offset[] {
         return this.stops.map(({offset}) => offset);
     }
 
     /** The value at `offset`: a stop's own at a stop, and otherwise a number in the unit the stops around it come to. */
-    valueAt(offset: Progress): string {
+    valueAt(offset: Offset): string {
         const {stops} = this;
         const atOrAfterIndex = partitionPoint(stops, stop => stop.offset >= offset);
         const stopThere = stops[atOrAfterIndex];
@@ -54,7 +54,7 @@ export class NativeEffectScale {
     }
 
     /** A scale whose every value is this one's at `offset`. */
-    heldAt(offset: Progress): NativeEffectScale {
+    heldAt(offset: Offset): NativeEffectScale {
         const value = this.valueAt(offset);
         return new NativeEffectScale(this.element, this.property, [{offset: 0, value}, {offset: 1, value}]);
     }

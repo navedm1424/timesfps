@@ -2,7 +2,7 @@ import type {CubicBezier} from "../cubic-bezier.ts";
 import {CubicBezierEasing, type CubicBezierEasingParams, type Easing, LinearEasing, SpringEasing, StepsEasing} from "../easing.ts";
 import {linear} from "../easing-specifier.ts";
 import type {DampedSpring} from "../damped-spring.ts";
-import type {Progress, Seconds} from "../types.ts";
+import type {Offset, Seconds} from "../types.ts";
 import {clamp, invLerp, lerp} from "../utils/math.ts";
 import {sortedEntriesOf} from "../utils/records.ts";
 import type {NativeEffectScale} from "./native-effect-scale.ts";
@@ -119,8 +119,8 @@ interface CurveSegment {
     startOffset: number;
     endOffset: number;
     easing: Easing;
-    fromProgress: Progress;
-    toProgress: Progress;
+    fromProgress: Offset;
+    toProgress: Offset;
 }
 
 /**
@@ -171,7 +171,7 @@ function splinePointsOf(easing: SpringEasing): [number, Spline[number]][] {
 }
 
 function splitAtTurningPoints(segment: CurveSegment): CurveSegment[] {
-    const boundaries = [0, ...segment.easing.turningOffsets(), 1];
+    const boundaries = [0, ...segment.easing.turningPoints(), 1];
     return boundaries.slice(1).map((end, index) => {
         const start = boundaries[index]!;
         return {
@@ -188,16 +188,16 @@ function splitAtTurningPoints(segment: CurveSegment): CurveSegment[] {
  * a piece that splits further takes the values between them.
  */
 function splitAtStops({startOffset, endOffset, easing, fromProgress, toProgress}: CurveSegment, scale: NativeEffectScale): KeyframedPiece[] {
-    const progressOf = (easedProgress: Progress) => lerp(fromProgress, toProgress, easedProgress);
-    const startEased = easing.startProgress;
-    const endEased = easing.endProgress;
+    const progressOf = (easedProgress: Offset) => lerp(fromProgress, toProgress, easedProgress);
+    const startEased = easing.startValue;
+    const endEased = easing.endValue;
     const lowest = Math.min(progressOf(startEased), progressOf(endEased));
     const highest = Math.max(progressOf(startEased), progressOf(endEased));
     const crossings = scale.stopOffsets
         .filter(progress => progress > lowest && progress < highest)
         .flatMap(progress => {
             const eased = invLerp(fromProgress, toProgress, progress);
-            const [offset] = easing.offsetsAt(eased);
+            const [offset] = easing.inversesAt(eased);
             return offset === undefined ? [] : [{offset, eased, progress}];
         })
         .sort((first, second) => first.offset - second.offset);
@@ -212,7 +212,7 @@ function splitAtStops({startOffset, endOffset, easing, fromProgress, toProgress}
         if (end.offset <= start.offset) return [];
 
         const segmentOffsetOf = (pieceOffset: number) => lerp(startOffset, endOffset, lerp(start.offset, end.offset, pieceOffset));
-        const valueAt = (pieceProgress: Progress) => scale.valueAt(lerp(start.progress, end.progress, pieceProgress));
+        const valueAt = (pieceProgress: Offset) => scale.valueAt(lerp(start.progress, end.progress, pieceProgress));
         const pieces = nativePiecesOf(easing.segment(start.offset, end.offset), start.eased, end.eased);
         return pieces.map((piece, pieceIndex): KeyframedPiece => {
             const previous = pieces[pieceIndex - 1] ?? {offset: 0, progress: 0};
@@ -230,12 +230,12 @@ function splitAtStops({startOffset, endOffset, easing, fromProgress, toProgress}
 /** A piece of a split easing, rescaled to 0–1, ending at `offset` where the whole runs `progress` of the way. */
 interface NativePiece {
     offset: number;
-    progress: Progress;
+    progress: Offset;
     easing?: NativeEasing;
 }
 
 /** The window as native easings that run from `startEased` to `endEased`, which steps only reach as they jump past them. */
-function nativePiecesOf(easing: Easing, startEased: Progress, endEased: Progress): NativePiece[] {
+function nativePiecesOf(easing: Easing, startEased: Offset, endEased: Offset): NativePiece[] {
     if (startEased === endEased || easing instanceof LinearEasing) return [{offset: 1, progress: 1}];
     if (easing instanceof CubicBezierEasing) return cubicBezierPiecesOf(easing);
     if (easing instanceof StepsEasing) return [{offset: 1, progress: 1, easing: stepsEasingOf(easing, startEased, endEased)}];
@@ -263,7 +263,7 @@ function cubicBezierPiecesOf(easing: CubicBezierEasing): NativePiece[] {
 
 interface StretchedPiece {
     offset: number;
-    progress: Progress;
+    progress: Offset;
     definition: CubicBezierEasingParams;
 }
 
@@ -299,14 +299,14 @@ function stretchedDefinitionOf(curve: CubicBezier): CubicBezierEasingParams {
 }
 
 /** The window's levels as a `linear()` with hard jumps, or the steps themselves when the window is the whole easing and runs 0 to 1. */
-function stepsEasingOf(easing: StepsEasing, startEased: Progress, endEased: Progress): NativeEasing {
+function stepsEasingOf(easing: StepsEasing, startEased: Offset, endEased: Offset): NativeEasing {
     if (easing.isWhole && startEased === 0 && endEased === 1) return {type: 'steps', definition: easing.params};
 
     const bounds = [0, ...easing.jumpOffsets(), 1];
     const points: LinearPoint[] = [{input: 0, output: 0}];
     bounds.slice(1).forEach((end, index) => {
         const start = bounds[index]!;
-        const level = invLerp(startEased, endEased, easing.progressAt((start + end) / 2));
+        const level = invLerp(startEased, endEased, easing.at((start + end) / 2));
         points.push({input: start, output: level}, {input: end, output: level});
     });
     points.push({input: 1, output: 1});

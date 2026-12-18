@@ -120,11 +120,11 @@ Values are keyed by property. Each property takes its values in one of three for
 animation('.card', {
     opacity: 1,                          // one value: animates to it
     scale: [0.9, 1.05, 1],               // a list: spread evenly from start to end
-    translate: {0: -40, 0.7: 8, 1: 0}    // keyed by progress, from 0 to 1
+    translate: {0: -40, 0.7: 8, 1: 0}    // keyed by offset, from 0 to 1
 }, timing);
 ```
 
-**What a key means.** Values are keyed by **progress**, which is how far the animation has gone through its change, not through its time. The timing's easing decides how progress moves over time, and between keys the value changes linearly with progress. A spring that overshoots carries the value past its end, continuing the last stretch.
+**What a key means.** Values are keyed by **offset**, which is how far the animation has gone through its change, not through its time. The timing's easing decides how the offset moves over time, and between keys the value changes linearly with the offset. A spring that overshoots carries the value past its end, continuing the last stretch.
 
 **Missing ends.**
 
@@ -153,16 +153,18 @@ animation('.card', {
 
 **Any value the property takes works,** including colours, filters and transforms, except in these cases:
 
-- the timing is a spring;
-- the values have keys between 0 and 1, and the animation repeats with a `repeatDelay` or in `mirror` mode;
-- it overlaps another animation of the same property on the same element.
+| Case | Values that must be single numbers |
+|---|---|
+| The timing is a spring. | All of the animation's. |
+| The easing is a cubic Bézier that turns back on the way, overshooting or dipping, and the values have keys between 0 and 1. | All of the animation's. |
+| A start or end is missing, and at that moment the animation underneath it is partway between two of its keys ([Overlaps](#overlaps)). | Those two values of the animation underneath. |
 
-In these cases, every value must be a single number, with or without a unit (`'2em'`, `'50%'`, `'0.5turn'`), or a CSS expression that comes to one (`'calc(100% - 2rem)'`, `'var(--size)'`). Also in these cases:
+A single number is one with or without a unit (`'2em'`, `'50%'`, `'0.5turn'`), or a CSS expression that comes to one (`'calc(100% - 2rem)'`, `'var(--size)'`). Also in these cases:
 
 | Rule | Example |
 |---|---|
 | Values in different units must convert to one unit on each element | `{0: 10, 1: '2em'}` works; `{0: '10px', 1: '50%'}` throws |
-| A missing end takes the unit of the value underneath, so that value must be a single number with a unit, and your values must convert to it | `{1: '2em'}` from a current `width` of `120px` works |
+| A missing start or end among the values that must be numbers takes the unit of the value underneath, so that value must be a single number with a unit, and the others must convert to it | `{1: '2em'}` on a spring, from a current `width` of `120px`, works |
 | Properties that take several values at once throw | `transform`, a two-value `translate` |
 
 For compound values in these cases, animate a custom property registered with `@property` and use it in your CSS:
@@ -233,7 +235,7 @@ Springs come in three kinds. You pick one by the fields you give, and each works
 ```
 
 - **`bounce`** is between -1 and 1. 0 doesn't overshoot, towards 1 it bounces more, and below 0 it creeps in more slowly. It's required.
-- **`velocity`** is the starting speed, in progress per second.
+- **`velocity`** is the starting speed, in offset per second: 1 covers the whole change in a second.
 - **`restDelta`** is how close to the target counts as at rest, between 0 and 1. Other springs use 0.001.
 - **Durations, stiffness, damping and mass** must be positive.
 - **One kind per transition.** Fields from different kinds, such as `easing` with `bounce`, or `duration` with `stiffness`, throw.
@@ -403,9 +405,10 @@ When entries animate the same property of the same element:
 
 - The one that starts later shows over the earlier one while it runs, and the earlier one shows again once it ends. When they start together, the one added later shows over the other.
 - Entries whose ends only touch don't overlap.
-- An entry that repeats forever stays on its own: entries that start after it show over it while they run.
+- An entry that repeats forever keeps running under the entries that start after it, and shows again each time one of them ends.
+- An entry that one over it covers from its start to its end never shows.
 - Only the entries that start first hold their start values before they start.
-- An entry holds its end values after it ends, unless an entry that repeats forever is still running under it.
+- An entry holds its end values after it ends, unless an entry it shows over is still running at that moment. That one then shows again.
 
 <br/><br/>
 
@@ -489,7 +492,7 @@ const controls = animator({scope}).animate(definition);
 | `animations` | The native `Animation` objects. |
 
 - Animations hold their end values after they end. To let go of them, cancel the controls once they've finished.
-- Each native animation's `id` is its entry's path and its property, such as `intro>title:opacity`, or just the property for an animation on its own. Unnamed entries are named `a`, `b`, … in their order. Entries that overlap on one property play as one animation, named by their paths joined with `+`, such as `intro>title+intro>subtitle:opacity`.
+- Each native animation's `id` is its entry's path and its property, such as `intro>title:opacity`, or just the property for an animation on its own. Unnamed entries are named `a`, `b`, … in their order. An `id` isn't unique: an entry's animations on each of its elements share it, and an entry that repeats can play as more than one animation.
 
 <br/><br/>
 
@@ -526,7 +529,7 @@ animator().animate('.card', {opacity: [0, 1]}, {duration: 0.6, bounce: 0.2, dela
 
 Things that work differently:
 
-- **One easing across all values.** Motion eases each segment between keyframes on its own. Here, the easing runs once from 0 to 1, and the values change linearly with progress between their keys. Motion's `times` are fractions of the time; keys here are progress.
+- **One easing across all values.** Motion eases each segment between keyframes on its own. Here, the easing runs once from 0 to 1, and the values change linearly with the offset between their keys. Motion's `times` are fractions of the time; keys here are offsets.
 - **Timing is always given.** Motion picks a default transition per property. Here, every animation states its own.
 - **Springs.**
     - The same `visualDuration` swings 1.2 times faster here, so pass 1.2 × Motion's.
@@ -559,7 +562,7 @@ animator().animate('.card', {opacity: [0, null], '--y': ['20px', null]}, {
 | `yoyo: true` | `repeatMode: 'reverse'` |
 | `repeatDelay` | `repeatDelay` |
 | `stagger: 0.1` | `delay: stagger(0.1)` |
-| `stagger: {each, amount, from, ease}` | `stagger({step: each, spread: amount, from, easing})`. `from: 'start'` is `'first'`, and `'end'` is `'last'`. There's no `'edges'`, `'random'` or `grid`. |
+| `stagger: {each, from, ease}`, `stagger: {amount, from, ease}` | `stagger({step: each, from, easing})`, `stagger({spread: amount, from, easing})`. Give one of `step` and `spread`: both together throw. `from: 'start'` is `'first'`, and `'end'` is `'last'`. There's no `'edges'`, `'random'` or `grid`. |
 | `x: 100` | `translate: 100` |
 | `y: 20` | a registered custom property, as `'--y'` above (see Values) |
 | `gsap.timeline().to(target, vars, position)` | `sequence().add(target, values, timing, {at})` |
@@ -597,7 +600,7 @@ animator().animate(element, {opacity: [0, 1]}, {duration: 0.4, easing: 'easeOut'
 | `iterations: 3` | `repeat: 2`, the iterations after the first |
 | `iterations: Infinity` | `repeat: Infinity` |
 | `direction: 'alternate'` | `repeatMode: 'reverse'` |
-| Keyframe `offset` | progress keys, which mean the same: positions along the eased progress |
+| Keyframe `offset` | offset keys, which mean the same: positions along the eased change |
 | A single keyframe | a single value |
 | `fill` | none: the overlap rules decide what holds, and end values hold |
 | `animation.currentTime = ms` | `controls.seek(seconds)` |

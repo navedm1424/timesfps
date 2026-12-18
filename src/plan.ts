@@ -3,17 +3,22 @@ import type {AnimationTiming} from "./animation-timing.ts";
 import {type PositionDescriptor, resolvePosition, type Span} from "./at.ts";
 import {type Target} from "./dom/mapping.ts";
 import type {Easing} from "./easing.ts";
+import {linear} from "./easing-specifier.ts";
 import type {RepeatDescriptor} from "./playback-options.ts";
 import {type Definition, SequenceDefinition, type SequenceDefinitionEntry} from "./sequence.ts";
 import type {TweenStops} from "./tween-stops.ts";
 import type {Seconds} from "./types.ts";
 
 /** Times are after the outermost definition starts. */
-interface PlanBase extends RepeatDescriptor {
+interface PlanBase {
     /** Where it starts, before its delay; what `<` refers to. */
     start: Seconds;
     /** How long one iteration of an animation, or a sequence, lasts, without delays or repeats. */
-    iterationDuration: Seconds;
+    duration: Seconds;
+    /** The easing one iteration runs. */
+    easing: Easing;
+    /** How it repeats after its first iteration. */
+    repetition: RepeatDescriptor;
 }
 
 /** A target of an animation, with where the animation starts on it: after the animation's own delay for it. */
@@ -25,12 +30,10 @@ export interface StaggeredTarget {
 export interface AnimationPlan extends PlanBase {
     type: 'animation';
     stopsByProperty: { readonly [property: string]: TweenStops };
-    /** The easing one iteration runs. */
-    easing: Easing;
     targets: readonly StaggeredTarget[];
 }
 
-/** It doesn't repeat until sequences can, and has only the entries that play something. */
+/** It doesn't repeat until sequences can, runs linearly until they take an easing, and has only the entries that play something. */
 export interface SequencePlan extends PlanBase {
     type: 'sequence';
     entries: ReadonlyMap<string, Plan>;
@@ -111,8 +114,8 @@ class AnimationPlanner extends Planner {
             easing: this.timing.easing,
             targets: this.targets.map(({target, delay}) => ({target, start: start + delay})),
             start,
-            iterationDuration: this.timing.duration,
-            ...this.timing.repeat
+            duration: this.timing.duration,
+            repetition: this.timing.repeat
         };
     }
 }
@@ -121,9 +124,9 @@ class AnimationPlanner extends Planner {
 class SequencePlanner extends Planner {
     private constructor(
         private readonly entries: ReadonlyMap<string, Planner>,
-        private readonly iterationDuration: Seconds
+        private readonly duration: Seconds
     ) {
-        super(iterationDuration);
+        super(duration);
     }
 
     /** Makes a planner for each entry, and positions it once, among the entries before it. */
@@ -136,8 +139,8 @@ class SequencePlanner extends Planner {
             entries.set(name, planner);
         });
 
-        const iterationDuration = Math.max(0, ...[...referenceSpans.values()].map(({start, duration}) => start + duration));
-        return new SequencePlanner(entries, iterationDuration);
+        const duration = Math.max(0, ...[...referenceSpans.values()].map(({start, duration}) => start + duration));
+        return new SequencePlanner(entries, duration);
     }
 
     /** Plans each entry in it, from where it starts, leaving out the ones that have no plan; `undefined` when none has one. */
@@ -153,9 +156,9 @@ class SequencePlanner extends Planner {
             type: 'sequence',
             entries,
             start,
-            iterationDuration: this.iterationDuration,
-            repeatCount: 0,
-            repeatDelay: 0
+            duration: this.duration,
+            easing: linear,
+            repetition: {repeatCount: 0, repeatDelay: 0}
         };
     }
 }
@@ -165,7 +168,7 @@ function entryPlannerOf(entry: SequenceDefinitionEntry, resolveTargets: TargetsR
 }
 
 /** The iterations and their repeat delays; only the first iteration when it repeats forever. */
-function calcReferenceDuration(iterationDuration: Seconds, {repeatCount, repeatDelay}: RepeatDescriptor): Seconds {
-    if (repeatCount === Infinity) return iterationDuration;
-    return iterationDuration * (repeatCount + 1) + repeatDelay * repeatCount;
+function calcReferenceDuration(duration: Seconds, {repeatCount, repeatDelay}: RepeatDescriptor): Seconds {
+    if (repeatCount === Infinity) return duration;
+    return duration * (repeatCount + 1) + repeatDelay * repeatCount;
 }

@@ -27,7 +27,7 @@ export function resolveMissingValues<Value, Resolved extends MissingValuesResolv
 }
 
 /** The value of the topmost of the entries that has one at `time`. */
-function topmostValueAt<Value>(entries: readonly MissingValuesResolvedEntry<Value>[], time: Seconds): Value | undefined {
+export function topmostValueAt<Value>(entries: readonly MissingValuesResolvedEntry<Value>[], time: Seconds): Value | undefined {
     for (let index = entries.length - 1; index >= 0; index--) {
         const value = entries[index]!.valueAt(time);
         if (value !== undefined) return value;

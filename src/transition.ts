@@ -2,7 +2,7 @@ import {PRECISION} from "./constants.ts";
 import {DampedSpring} from "./damped-spring.ts";
 import {type Easing, SpringEasing} from "./easing.ts";
 import {checkEasingSpecifier, type EasingSpecifier, resolveEasing} from "./easing-specifier.ts";
-import type {Progress, Seconds} from "./types.ts";
+import type {Offset, Seconds} from "./types.ts";
 import {LeastRecentlyUsedCache} from "./utils/collections.ts";
 import {checkNumber, checkPositive, requireNumber, requireProperty} from "./utils/validation.ts";
 
@@ -52,7 +52,7 @@ export interface PhysicalSpringTransitionOptions extends SharedSpringOptions, Ot
     stiffness: number;
     damping: number;
     mass?: number;
-    restDelta?: Progress;
+    restDelta?: Offset;
 }
 
 export type SpringTransitionOptions = DurationSpringTransitionOptions | VisualSpringTransitionOptions | PhysicalSpringTransitionOptions;
@@ -139,7 +139,7 @@ export interface TransitionDescriptor {
 /** A transition with its kind and every default filled in, so equal ones look alike. */
 type FilledTransition =
     | { kind: 'eased'; duration: Seconds; easing: EasingSpecifier }
-    | { kind: 'physicalSpring'; stiffness: number; damping: number; mass: number; velocity: number; restDelta: Progress }
+    | { kind: 'physicalSpring'; stiffness: number; damping: number; mass: number; velocity: number; restDelta: Offset }
     | { kind: 'visualSpring'; visualDuration: Seconds; bounce: number; velocity: number }
     | { kind: 'durationSpring'; duration: Seconds; bounce: number; velocity: number };
 
@@ -194,7 +194,7 @@ function resolvedTransitionOf(transition: FilledTransition): TransitionDescripto
 }
 
 /** A spring runs until it comes to rest. */
-function transitionDescriptorOf(spring: DampedSpring, restDelta: Progress): TransitionDescriptor {
+function transitionDescriptorOf(spring: DampedSpring, restDelta: Offset): TransitionDescriptor {
     const duration = spring.restTime(restDelta);
     return {duration, easing: new SpringEasing(spring, duration)};
 }

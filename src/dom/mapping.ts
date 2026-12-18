@@ -12,9 +12,9 @@ export interface AnimatorOptions {
 
 export type CSSValue = number | string;
 
-/** One value to animate to, values listed evenly from 0 to 1, or values keyed by progress; `null` at an end stands for the value underneath, and one between the ends is skipped. */
+/** One value to animate to, values listed evenly from 0 to 1, or values keyed by offset; `null` at an end stands for the value underneath, and one between the ends is skipped. */
 export type RawTweenStops = CSSValue | readonly (CSSValue | null)[] | {
-    [progress: number]: CSSValue | null;
+    [offset: number]: CSSValue | null;
 };
 
 /** Each property's values. */

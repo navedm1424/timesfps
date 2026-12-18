@@ -32,7 +32,7 @@ export function stagger(stepOrOptions: Seconds | (StaggerSpacing & StaggerOption
         const origin = originIndex(from, total);
         const farthestDistance = Math.max(origin, total - 1 - origin);
         if (farthestDistance === 0) return 0;
-        return spacingEasing.progressAt(Math.abs(index - origin) / farthestDistance) * (spread ?? farthestDistance * step!);
+        return spacingEasing.at(Math.abs(index - origin) / farthestDistance) * (spread ?? farthestDistance * step!);
     };
     return Object.assign((index: number, total: number) => startDelay + spreadDelay(index, total), {from});
 }

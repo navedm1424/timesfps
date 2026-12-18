@@ -1,4 +1,4 @@
-export type {Progress, Seconds} from "./types.ts";
+export type {Offset, Progress, Seconds} from "./types.ts";
 
 export type {CubicBezierEasingParams, StepPosition, StepsEasingParams} from "./easing.ts";
 export {cubicBezier, steps} from "./easing-specifier.ts";

@@ -86,10 +86,10 @@ export function resolveDelay(delay: Seconds | Stagger = 0): Seconds | Stagger {
     return typeof delay === 'number' ? Math.max(0, delay) : checkedStaggerOf(delay);
 }
 
-/** How a timing whose iterations last `iterationDuration` repeats, as its clamped `options` say; one without duration or repeats doesn't repeat at all. */
-export function repeatDescriptorOf(iterationDuration: Seconds, options: RepeatOptions): RepeatDescriptor {
+/** How a timing whose iterations last `duration` repeats, as its clamped `options` say; one without duration or repeats doesn't repeat at all. */
+export function repeatDescriptorOf(duration: Seconds, options: RepeatOptions): RepeatDescriptor {
     const {repeat = 0, repeatDelay = 0, repeatMode = 'loop'} = clampedRepeats(options);
-    if (iterationDuration === 0 || repeat === 0) return {repeatCount: 0, repeatDelay: 0};
+    if (duration === 0 || repeat === 0) return {repeatCount: 0, repeatDelay: 0};
     const oscillate: Oscillation | undefined = repeatMode === 'reverse' ? 'time' : repeatMode === 'mirror' ? 'values' : undefined;
     return {repeatCount: repeat, repeatDelay, ...(oscillate && {oscillate})};
 }

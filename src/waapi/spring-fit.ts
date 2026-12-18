@@ -1,4 +1,4 @@
-import type {Progress, Seconds} from "../types.ts";
+import type {Offset, Seconds} from "../types.ts";
 import {lerp, peakOf, rootsAcross} from "../utils/math.ts";
 import {PRECISION} from "../constants.ts";
 import {CubicBezierEasing, type SpringEasing} from "../easing.ts";
@@ -6,7 +6,7 @@ import {CubicBezierEasing, type SpringEasing} from "../easing.ts";
 /** Keyed by the offset at which the spring is broken; `easing` leads from the previous point. */
 export type Spline = {
     [offset: number]: {
-        progress: Progress;
+        progress: Offset;
         easing?: CubicBezierEasing;
     };
 };
@@ -18,7 +18,7 @@ const handleScanSteps = 256;
 /** A moment on the spring that a fitted segment starts or ends at; its two slopes differ only where the closing gap starts closing. */
 interface SpringKnot {
     time: Seconds;
-    progress: Progress;
+    progress: Offset;
     slopeBefore: number;
     slopeAfter: number;
     acceleration: number;
@@ -30,14 +30,14 @@ type Handles = readonly [from: Seconds, to: Seconds];
 /** A segment's easing, with the largest gap between it and the spring. */
 interface MeasuredEasing {
     easing: CubicBezierEasing;
-    gap: Progress;
+    gap: Offset;
 }
 
 /** What one end of a segment asks of its handle `h` to match the spring's curvature there: `(3/2)·acceleration·h² = otherAboveTangent − slopeChange·otherHandle`. */
 interface CurvatureCondition {
     acceleration: number;
     /** How far the segment's other end lies above the line of this end's slope. */
-    otherAboveTangent: Progress;
+    otherAboveTangent: Offset;
 }
 
 /**
@@ -132,7 +132,7 @@ export class SpringSplineFitter {
     }
 
     /** The largest gap between the easing, laid over the stretch, and the spring: each peak among the samples, searched around for its height. */
-    private largestGapBetween(from: SpringKnot, to: SpringKnot, easing: CubicBezierEasing): Progress {
+    private largestGapBetween(from: SpringKnot, to: SpringKnot, easing: CubicBezierEasing): Offset {
         const {curve} = easing;
         const gapAt = (parameter: number) => {
             const time = lerp(from.time, to.time, curve.coordinateAt('x', parameter));

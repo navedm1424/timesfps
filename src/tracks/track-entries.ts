@@ -1,66 +1,49 @@
 import type {CSSValue} from "../dom/mapping.ts";
-import type {Easing} from "../easing.ts";
-import type {RepeatDescriptor} from "../playback-options.ts";
-import type {Progress, Seconds} from "../types.ts";
-import {lerp} from "../utils/math.ts";
+import type {Offset, Seconds} from "../types.ts";
+import type {TimingFunction} from "./timing-function.ts";
 
-/** When a run starts, how long each of its iterations lasts, and how it repeats; one without duration doesn't repeat. */
-export interface TrackEntry extends RepeatDescriptor {
-    /** After the outermost definition starts. */
-    start: Seconds;
-    iterationDuration: Seconds;
-}
-
-/** Whether it repeats; one without duration never does. */
-export function repeats({repeatCount}: TrackEntry): boolean {
-    return repeatCount > 0;
-}
-
-/** Whether it repeats forever; one without duration never does. */
-export function repeatsForever({repeatCount}: TrackEntry): boolean {
-    return repeatCount === Infinity;
-}
-
-/** A value at an offset of an easing's progress: a given one, or `null` for the value underneath, left for the stage that plays the track to give. */
+/** A value at an offset: a given one, or `null` for the value underneath, left for the stage that plays the track to give. */
 export interface TrackStop {
-    offset: Progress;
+    offset: Offset;
     value: CSSValue | null;
 }
 
-/** What an animation leaf plays on one property of one target: its run through its stops, by its easing. */
-export interface TrackItem extends TrackEntry {
+/** When an entry's first iteration starts, how long each of its iterations lasts, and what it runs over them. */
+export interface TrackEntryTiming {
+    /** After the outermost definition starts. */
+    start: Seconds;
+    duration: Seconds;
+    /** Its easing, carried past its one iteration by its repeats and holds. */
+    timingFunction: TimingFunction;
+}
+
+/** What an animation leaf plays on one property of one target: its stops, by its timing function. */
+export interface TrackItem extends TrackEntryTiming {
     type: 'item';
     name: string | undefined;
-    /** When its last iteration ends; `Infinity` when it never ends. */
-    end: Seconds;
-    easing: Easing;
-    /** Its values at offsets of its easing's progress, in order. */
+    /** Its values at offsets, in order. */
     stops: readonly TrackStop[];
-    /** Whether it holds the value it starts on before it starts. */
-    holdsBefore: boolean;
-    /** Whether it holds the value it ends on once it's done. */
-    holdsAfter: boolean;
 }
 
 /**
- * A repeating sequence's part of one property of one target: its run, and the entries in it as they play in its first iteration.
- * Every iteration plays them, and every other one of an oscillation flips them.
+ * A sequence's part of one property of one target, when the sequence runs a timing function of its own: the entries in it as they play in its first iteration.
+ * Its timing function gives the offset, in that iteration, whose time its entries are read at.
  */
-export interface TrackGroup extends TrackEntry {
+export interface TrackGroup extends TrackEntryTiming {
     type: 'group';
     name: string | undefined;
-    /** When its entries end in its last iteration; `Infinity` when it never ends. */
-    end: Seconds;
-    /** In the order they show over each other in, none of them holding before it starts. */
-    entries: readonly (TrackItem | TrackGroup)[];
-    /** Whether it holds the value it starts on before it starts. */
-    holdsBefore: boolean;
-    /** Whether it holds the value it ends on once it's done. */
-    holdsAfter: boolean;
+    /** In the order they show over each other in, none of them holding before it starts, and each that repeats forever cut where the group's iteration ends. */
+    entries: readonly TrackEntry[];
 }
 
-/** The time `offset` of the way from the item's start to its end: its start at 0, and its end at 1. */
-export function timeAtOffset({start, end}: TrackItem, offset: number): Seconds {
-    // `lerp` would give NaN at 0 for an item that never ends.
-    return offset === 0 ? start : lerp(start, end, offset);
+export type TrackEntry = TrackItem | TrackGroup;
+
+/** When the entry starts showing. */
+export function startTimeOf({start, duration, timingFunction}: TrackEntryTiming): Seconds {
+    return duration === 0 ? start : start + duration * timingFunction.start;
+}
+
+/** When the entry stops showing, unless it holds after; `Infinity` when it never does. */
+export function endTimeOf({start, duration, timingFunction}: TrackEntryTiming): Seconds {
+    return duration === 0 ? start : start + duration * timingFunction.end;
 }

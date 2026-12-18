@@ -8,7 +8,7 @@ import {NumericStops} from "./numeric-stops.ts";
 import {type AnimationPlan, plan, type Plan, type SequencePlan} from "../src/plan.ts";
 import {SequenceDefinition} from "../src/sequence.ts";
 import {SequenceTiming} from "../src/sequence-timing.ts";
-import type {PlaybackOptions, RepeatOptions} from "../src/playback-options.ts";
+import type {PlaybackOptions, RepeatDescriptor, RepeatOptions} from "../src/playback-options.ts";
 import type {TransitionOptions} from "../src/transition.ts";
 import type {Seconds} from "../src/types.ts";
 import {lerp} from "../src/utils/math.ts";
@@ -21,6 +21,7 @@ import {TrackItemBuilder} from "../src/tracks/track-entry-builder.ts";
 import {dropCoveredEntries, resolveHolds} from "../src/tracks/track-layering.ts";
 import {type Track, type Tracks, TracksResolver} from "../src/tracks/tracks.ts";
 import type {TrackGroup, TrackItem} from "../src/tracks/track-entries.ts";
+import {NonRepeatingExtension, RepeatingExtension, TimingFunction} from "../src/tracks/timing-function.ts";
 import {TweenStops} from "../src/tween-stops.ts";
 import {type NativeEffects, NativeEffectsResolver} from "../src/waapi/native-effects.ts";
 
@@ -60,7 +61,7 @@ function sequencePlanOf(
 }
 
 /** How a sequence repeats, as a plan gives it; what's left out is as a sequence that doesn't repeat has it. */
-type SequenceRepeats = Partial<Pick<SequencePlan, 'repeatCount' | 'repeatDelay' | 'oscillate'>>;
+type SequenceRepeats = Partial<RepeatDescriptor>;
 
 /** The plan with the sequence at each path in `repeatsByPath` repeating as given there; paths are within the plan. */
 function withRepeats(plan: SequencePlan, repeatsByPath: { [path: EntryPath]: SequenceRepeats }, path?: EntryPath): SequencePlan {
@@ -68,7 +69,7 @@ function withRepeats(plan: SequencePlan, repeatsByPath: { [path: EntryPath]: Seq
         if (entry.type === 'animation')
             return [name, entry];
         const entryPath = naming.entryPathOf(path, name);
-        return [name, {...withRepeats(entry, repeatsByPath, entryPath), ...repeatsByPath[entryPath]}];
+        return [name, {...withRepeats(entry, repeatsByPath, entryPath), repetition: {...entry.repetition, ...repeatsByPath[entryPath]}}];
     });
     return {...plan, entries: new Map(entries)};
 }
@@ -111,8 +112,8 @@ function closeTo(rows: number[][]) {
 /** The easing's output at `x`, as a browser computes it. */
 function nativeProgressAt(easing: NativeEasing | undefined, x: number): number {
     if (!easing || easing.type === 'linear') return x;
-    if (easing.type === 'cubic-bezier') return new CubicBezierEasing(easing.definition).progressAt(x);
-    if (easing.type === 'steps') return new StepsEasing(easing.definition).progressAt(x);
+    if (easing.type === 'cubic-bezier') return new CubicBezierEasing(easing.definition).at(x);
+    if (easing.type === 'steps') return new StepsEasing(easing.definition).at(x);
 
     const {points} = easing;
     if (x >= points.at(-1)!.input) return points.at(-1)!.output;
@@ -161,9 +162,9 @@ function trackValueAt(effects: readonly NativeEffect[], time: number): number | 
 
 /** The easing's progress at `x`, with its start and end values at its edges. */
 function easedProgressAt(easing: Easing, x: number): number {
-    if (x <= 0) return easing.startProgress;
-    if (x >= 1) return easing.endProgress;
-    return easing.progressAt(x);
+    if (x <= 0) return easing.startValue;
+    if (x >= 1) return easing.endValue;
+    return easing.at(x);
 }
 
 /** What the definition means at `time`: each iteration through the stops, held through the repeat delays and after the last iteration. */
@@ -185,7 +186,7 @@ describe("plans", () => {
             .add(AnimationTiming.of({duration: 1}), 'next', 'a>')
             .build();
         const sequencePlan = sequencePlanOf(sequence, {a: line, next: line}, {a: threeElements});
-        expect(sequencePlan.entries.get('a')).toMatchObject({start: 0, iterationDuration: 1});
+        expect(sequencePlan.entries.get('a')).toMatchObject({start: 0, duration: 1});
         expect(sequencePlan.entries.get('next')).toMatchObject({start: 3.75});
     });
 
@@ -195,7 +196,7 @@ describe("plans", () => {
             .add(AnimationTiming.of({duration: 1}), 'next', 'a>')
             .build();
         const sequencePlan = sequencePlanOf(sequence, {a: line, next: line});
-        expect(sequencePlan.entries.get('a')).toMatchObject({iterationDuration: 1});
+        expect(sequencePlan.entries.get('a')).toMatchObject({duration: 1});
         expect(sequencePlan.entries.get('next')).toMatchObject({start: 1.5});
     });
 
@@ -215,14 +216,14 @@ describe("plans", () => {
             .build();
         const sequencePlan = sequencePlanOf(sequence, {x: line, 's>a': line, 's>b': line});
         const nested = sequencePlan.entries.get('s') as SequencePlan;
-        expect(nested).toMatchObject({start: 2, iterationDuration: 2.25});
+        expect(nested).toMatchObject({start: 2, duration: 2.25});
         expect(nested.entries.get('a')).toMatchObject({start: 2.5, targets: [{target: element, start: 2.5}]});
         expect(nested.entries.get('b')).toMatchObject({start: 3, targets: [{target: element, start: 3.25}]});
     });
 
     it("gives how an animation repeats: by its count, delay and oscillation, a reverse flipping its time and a mirror its values", () => {
         const repeatDescriptorOf = (options: RepeatOptions) => {
-            const {repeatCount, repeatDelay, oscillate} = animationPlanOf(AnimationTiming.of({duration: 1}, options), [element]);
+            const {repeatCount, repeatDelay, oscillate} = animationPlanOf(AnimationTiming.of({duration: 1}, options), [element]).repetition;
             return {repeatCount, repeatDelay, oscillate};
         };
         expect(repeatDescriptorOf({})).toEqual({repeatCount: 0, repeatDelay: 0, oscillate: undefined});
@@ -236,10 +237,8 @@ describe("plans", () => {
             .add(AnimationTiming.of({duration: 0}, {repeat: 2, repeatDelay: 0.5, repeatMode: 'mirror'}), 'a')
             .build();
         const sequencePlan = sequencePlanOf(sequence, {a: line});
-        expect(sequencePlan.entries.get('a')).toMatchObject({repeatCount: 0, repeatDelay: 0});
-        expect(sequencePlan.entries.get('a')).not.toHaveProperty('oscillate');
-        expect(sequencePlan).toMatchObject({repeatCount: 0, repeatDelay: 0});
-        expect(sequencePlan).not.toHaveProperty('oscillate');
+        expect(sequencePlan.entries.get('a')!.repetition).toEqual({repeatCount: 0, repeatDelay: 0});
+        expect(sequencePlan.repetition).toEqual({repeatCount: 0, repeatDelay: 0});
     });
 
     it("refers to an entry's start before its delay, and ends a sequence with its latest entry", () => {
@@ -251,7 +250,7 @@ describe("plans", () => {
         const sequencePlan = sequencePlanOf(sequence, {a: line, b: line, c: line});
         expect(sequencePlan.entries.get('b')).toMatchObject({start: 1.5});
         expect(sequencePlan.entries.get('c')).toMatchObject({start: 1.5});
-        expect(sequencePlan).toMatchObject({start: 0, iterationDuration: 3.75});
+        expect(sequencePlan).toMatchObject({start: 0, duration: 3.75});
         expect(sequenceEndOf(sequence, {a: line, b: line, c: line})).toBe(3.75);
     });
 
@@ -276,7 +275,7 @@ describe("plans", () => {
         const sequencePlan = sequencePlanOf(sequence, {a: line, b: line, c: line, d: line}, {b: [], d: []});
         expect([...sequencePlan.entries.keys()]).toEqual(['a', 'c']);
         expect(sequencePlan.entries.get('c')).toMatchObject({start: 3});
-        expect(sequencePlan).toMatchObject({iterationDuration: 5});
+        expect(sequencePlan).toMatchObject({duration: 5});
         expect(sequenceEndOf(sequence, {a: line, b: line, c: line, d: line}, {b: [], d: []})).toBe(5);
     });
 
@@ -678,7 +677,7 @@ describe("NativeEffectsResolver repeating sequences", () => {
     });
 
     it("flips what a repeating sequence in a mirrored sequence flips on top of its own oscillation", () => {
-        const p = (x: number) => AnimationTiming.of({duration: 1, easing: 'easeIn'}).easing.progressAt(x);
+        const p = (x: number) => AnimationTiming.of({duration: 1, easing: 'easeIn'}).easing.at(x);
         const inner = SequenceTiming.builder().add(AnimationTiming.of({duration: 1, easing: 'easeIn'}), 'a', 0).build();
         const s = SequenceTiming.builder()
             .add(inner, 'i', 0)
@@ -849,9 +848,11 @@ describe("NativeEffectsResolver repeating sequences", () => {
 });
 
 describe("TracksResolver", () => {
-    type EntryShape = Pick<TrackItem | TrackGroup, 'type' | 'name' | 'start' | 'repeatCount' | 'holdsBefore' | 'holdsAfter'> & { entries?: EntryShape[] };
+    type EntryShape = Pick<TrackItem | TrackGroup, 'type' | 'name' | 'start'> & { repeatCount: number; holdsBefore: boolean; holdsAfter: boolean; entries?: EntryShape[] };
     const shapeOf = (entry: TrackItem | TrackGroup): EntryShape => {
-        const {type, name, start, repeatCount, holdsBefore, holdsAfter} = entry;
+        const {type, name, start, timingFunction: {extension}} = entry;
+        const {holdsBefore, holdsAfter} = extension;
+        const repeatCount = extension instanceof RepeatingExtension ? extension.repeatCount : 0;
         return {type, name, start, repeatCount, holdsBefore, holdsAfter, ...(entry.type === 'group' && {entries: entry.entries.map(shapeOf)})};
     };
     const trackOf = (timing: SequenceTiming, repeatsByPath: { [path: EntryPath]: SequenceRepeats }, valuesByPath: { [path: EntryPath]: AnimationValues }): Track =>
@@ -924,7 +925,7 @@ describe("TracksResolver", () => {
             .add(AnimationTiming.of({duration: 0.5}), 'b', 0.5)
             .build();
         const [group] = trackOf(SequenceTiming.builder().add(s, 's').build(), {s: {repeatCount: 1}}, {'s>a': line, 's>b': line});
-        expect((group as TrackGroup).entries.map(({name, holdsAfter}) => ({name, holdsAfter}))).toEqual([
+        expect((group as TrackGroup).entries.map(({name, timingFunction}) => ({name, holdsAfter: timingFunction.extension.holdsAfter}))).toEqual([
             {name: 's>a', holdsAfter: true},
             {name: 's>b', holdsAfter: false}
         ]);
@@ -942,8 +943,8 @@ describe("TracksResolver", () => {
 
 describe("NativeEffectsResolver holds", () => {
     const itemOf = (name: string, start: Seconds, holdsBefore: boolean): TrackItem => ({
-        type: 'item', name, start, end: start + 1, iterationDuration: 1, repeatCount: 0, repeatDelay: 0, easing: linear,
-        stops: [{offset: 0, value: 0}, {offset: 1, value: 1}], holdsBefore, holdsAfter: true
+        type: 'item', name, start, duration: 1, timingFunction: new TimingFunction(linear, new NonRepeatingExtension({holdsBefore, holdsAfter: true})),
+        stops: [{offset: 0, value: 0}, {offset: 1, value: 1}]
     });
     const resolve = (track: Track) => NativeEffectsResolver.resolve(new Map([[element, {x: track}]]) satisfies Tracks);
 
@@ -956,19 +957,20 @@ describe("NativeEffectsResolver holds", () => {
     });
 
     it("throws for an entry of a repeating sequence that holds before", () => {
-        const group: TrackGroup = {type: 'group', name: 's', start: 0, end: 2, iterationDuration: 1, repeatCount: 1, repeatDelay: 0, entries: [itemOf('a', 0, true)], holdsBefore: true, holdsAfter: true};
+        const timingFunction = new TimingFunction(linear, new RepeatingExtension({repeatCount: 1, repeatDelay: 0}, {holdsBefore: true, holdsAfter: true}));
+        const group: TrackGroup = {type: 'group', name: 's', start: 0, duration: 1, timingFunction, entries: [itemOf('a', 0, true)]};
         expect(() => resolve([group])).toThrow("Hold none of a repeating sequence's entries before.");
     });
 });
 
 describe("dropCoveredEntries and resolveHolds", () => {
-    const builderOf = (name: string, start: Seconds, iterationDuration: Seconds) =>
-        TrackItemBuilder.of(name, {start, iterationDuration, repeatCount: 0, repeatDelay: 0}, linear, TweenStops.of('x', {0: 0, 1: 1}));
+    const builderOf = (name: string, start: Seconds, duration: Seconds) =>
+        TrackItemBuilder.of(name, {start, duration, easing: linear, repetition: {repeatCount: 0, repeatDelay: 0}}, TweenStops.of('x', {0: 0, 1: 1}));
 
     it("holds a run after it ends when the one under its end never shows", () => {
         const showing = dropCoveredEntries([builderOf('e', 1, 2), builderOf('b', 0, 2), builderOf('c', 0.5, 2.5)]);
         resolveHolds(showing);
-        expect(showing.map(builder => builder.build()).map(({name, holdsAfter}) => ({name, holdsAfter}))).toEqual([
+        expect(showing.map(builder => builder.build()).map(({name, timingFunction}) => ({name, holdsAfter: timingFunction.extension.holdsAfter}))).toEqual([
             {name: 'b', holdsAfter: true},
             {name: 'c', holdsAfter: true}
         ]);
@@ -1037,7 +1039,7 @@ describe("cssEasingOf", () => {
 describe("Easing windows", () => {
     it("gives the progress of the window without rescaling it, and runs it backwards when reversed", () => {
         const easing = linear.segment(0.25, 0.75);
-        expect([easing.progressAt(0), easing.progressAt(1), easing.reverse().progressAt(0)]).toEqual([0.25, 0.75, 0.75]);
-        expect(easing.offsetsAt(0.5)).toEqual([0.5]);
+        expect([easing.at(0), easing.at(1), easing.reverse().at(0)]).toEqual([0.25, 0.75, 0.75]);
+        expect(easing.inversesAt(0.5)).toEqual([0.5]);
     });
 });

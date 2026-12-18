@@ -1,4 +1,4 @@
-import type {Progress, Seconds} from "./types.ts";
+import type {Offset, Seconds} from "./types.ts";
 import {solveMonotone} from "./utils/math.ts";
 
 /** The closed-form motion of one damping regime, as the signed distance from the target. */
@@ -193,7 +193,7 @@ export class DampedSpring {
      * Shaped by `bounce`, and coming within `restDelta` of its target for good exactly at `duration`.
      * Its rest time shrinks in proportion as its natural frequency grows, except that the velocity, in progress per second, changes meaning with it; a few rounds settle that.
      */
-    static restingAt(duration: Seconds, bounce: number, initialVelocity: number, restDelta: Progress): DampedSpring {
+    static restingAt(duration: Seconds, bounce: number, initialVelocity: number, restDelta: Offset): DampedSpring {
         const dampingRatio = dampingRatioOfBounce(bounce);
         const naturalFrequencyFor = (naturalFrequency: number) =>
             new DampedSpring(1, dampingRatio, initialVelocity / naturalFrequency).restTime(restDelta) / duration;
@@ -207,7 +207,7 @@ export class DampedSpring {
         return new DampedSpring(naturalFrequency, dampingRatio, initialVelocity);
     }
 
-    positionAt(time: Seconds): Progress {
+    positionAt(time: Seconds): Offset {
         return 1 + this.motion.displacementAt(time);
     }
 
@@ -233,7 +233,7 @@ export class DampedSpring {
     }
 
     /** When the spring comes within `restDelta` of its target for good. */
-    restTime(restDelta: Progress): Seconds {
+    restTime(restDelta: Offset): Seconds {
         const displacementAt = (time: Seconds) => this.motion.displacementAt(time);
         if (Math.abs(displacementAt(0)) <= restDelta) return 0;
 

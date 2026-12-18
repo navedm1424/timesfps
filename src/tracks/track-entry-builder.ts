@@ -1,29 +1,49 @@
 import type {Easing} from "../easing.ts";
-import type {Oscillation} from "../playback-options.ts";
+import type {RepeatDescriptor} from "../playback-options.ts";
 import type {TweenStops} from "../tween-stops.ts";
-import type {Seconds} from "../types.ts";
-import {repeatsForever, type TrackEntry, type TrackGroup, type TrackItem, type TrackStop} from "./track-entries.ts";
+import type {Offset, Seconds} from "../types.ts";
+import {endTimeOf, startTimeOf, type TrackGroup, type TrackItem, type TrackStop} from "./track-entries.ts";
+import {type Extension, NonRepeatingExtension, RepeatingExtension, TimingFunction} from "./timing-function.ts";
+
+/** When an entry starts, how long each of its iterations lasts, the easing each one runs, and how it repeats; one without duration doesn't repeat. */
+export interface EntryTiming {
+    /** After the outermost definition starts. */
+    start: Seconds;
+    duration: Seconds;
+    easing: Easing;
+    repetition: RepeatDescriptor;
+}
+
+/** Whether it repeats; one without duration never does. */
+export function repeats({duration, repetition}: EntryTiming): boolean {
+    return duration > 0 && repetition.repeatCount > 0;
+}
 
 /**
  * A track's entry, built step by step: an item entry's run through its stops (`TrackItemBuilder`),
- * or a repeating sequence's run with the builders of the entries in it (`TrackGroupBuilder`).
- * Once whether it holds before and after is set, it builds into the track's entry.
+ * or a sequence's run with the builders of the entries in it (`TrackGroupBuilder`).
+ * Once whether it holds before and after, and where it's cut, are set, it builds into the track's entry.
  */
 export abstract class TrackEntryBuilder {
     #holdsBefore = false;
     #holdsAfter = false;
+    #cut: Seconds = Infinity;
 
-    protected constructor(protected readonly name: string | undefined, protected readonly timing: TrackEntry) {}
+    protected constructor(readonly name: string | undefined, protected readonly timing: EntryTiming) {}
 
-    /** When it starts. */
-    abstract get start(): Seconds;
+    /** When it starts showing. */
+    get start(): Seconds {
+        return startTimeOf(this.entryTiming);
+    }
 
-    /** When its last iteration ends; `Infinity` when it never ends. */
-    abstract get end(): Seconds;
+    /** When it stops showing: where what its last iteration shows ends, or where it's cut; `Infinity` when it never ends. */
+    get end(): Seconds {
+        return endTimeOf(this.entryTiming);
+    }
 
-    /** Whether it ends: it doesn't when it repeats forever. */
+    /** Whether it ends: it doesn't when it repeats forever and isn't cut. */
     get ends(): boolean {
-        return !repeatsForever(this.timing);
+        return this.end !== Infinity;
     }
 
     /** Whether it runs at `time`: from its start, up to but not at its end. */
@@ -34,12 +54,6 @@ export abstract class TrackEntryBuilder {
     /** Whether it starts with or before `other`, and ends with or after it. */
     covers(other: TrackEntryBuilder): boolean {
         return this.start <= other.start && other.end <= this.end;
-    }
-
-    /** A builder of its first iteration only, without repeats, with the same values. */
-    withoutRepeats(): TrackEntryBuilder {
-        const {oscillate: _, ...rest} = this.timing;
-        return this.withTiming({...rest, repeatCount: 0, repeatDelay: 0});
     }
 
     /** Whether it holds the value it starts on before it starts. */
@@ -62,119 +76,83 @@ export abstract class TrackEntryBuilder {
         this.#holdsAfter = true;
     }
 
-    /** The track's entry, with whether it holds before and after it. */
+    /** Makes it stop at `time`, even partway through an iteration: an entry that repeats forever stops where the group it's in ends. */
+    cutAt(time: Seconds): void {
+        this.#cut = time;
+    }
+
+    /** The track's entry, with its timing function. */
     abstract build(): TrackItem | TrackGroup;
 
-    /** The same builder, with the same values, running as `timing` does. */
-    protected abstract withTiming(timing: TrackEntry): TrackEntryBuilder;
+    /** Where what it runs shows in each iteration, as offsets of it. */
+    protected abstract get shownWindow(): readonly [Offset, Offset];
 
-    /** The index of its last iteration: its repeat count, `Infinity` when it repeats forever. */
-    protected get lastIterationIndex(): number {
-        return this.timing.repeatCount;
+    /** Its start, its duration and its timing function, with its holds and its cut as they're set. */
+    protected get entryTiming(): { start: Seconds; duration: Seconds; timingFunction: TimingFunction } {
+        const {start, duration, easing} = this.timing;
+        return {start, duration, timingFunction: new TimingFunction(easing, this.extension)};
     }
 
-    /** When its iteration at `index` starts. */
-    protected iterationStartOf(index: number): Seconds {
-        const {start, iterationDuration, repeatDelay} = this.timing;
-        return start + index * (iterationDuration + repeatDelay);
-    }
-
-    /** What its iteration at `index` flips: every other one of an oscillation does. */
-    protected flipOf(index: number): Oscillation | undefined {
-        return index % 2 === 1 ? this.timing.oscillate : undefined;
+    /** How its timing function carries its easing past one iteration: its repeats, its holds, the window it shows in, and its cut. */
+    private get extension(): Extension {
+        const {start, duration, repetition: {repeatCount, repeatDelay, oscillate}} = this.timing;
+        const [shownStart, shownEnd] = this.shownWindow;
+        const options = {holdsBefore: this.#holdsBefore, holdsAfter: this.#holdsAfter, shownStart, shownEnd};
+        if (!repeats(this.timing)) return new NonRepeatingExtension(options);
+        return new RepeatingExtension({repeatCount, repeatDelay: repeatDelay / duration, oscillation: oscillate, cut: (this.#cut - start) / duration}, options);
     }
 }
 
 /** An item entry's run through its stops, by its easing. */
 export class TrackItemBuilder extends TrackEntryBuilder {
-    private constructor(
-        name: string | undefined,
-        timing: TrackEntry,
-        private readonly easing: Easing,
-        private readonly stops: readonly TrackStop[]
-    ) {
+    private constructor(name: string | undefined, timing: EntryTiming, private readonly stops: readonly TrackStop[]) {
         super(name, timing);
     }
 
     /** An item entry's builder. */
-    static of(name: string | undefined, timing: TrackEntry, easing: Easing, stops: TweenStops): TrackItemBuilder {
-        return new TrackItemBuilder(name, timing, easing, stops.stops);
-    }
-
-    get start(): Seconds {
-        return this.timing.start;
-    }
-
-    get end(): Seconds {
-        if (!this.ends) return Infinity;
-        return this.iterationStartOf(this.lastIterationIndex) + this.timing.iterationDuration;
+    static of(name: string | undefined, timing: EntryTiming, stops: TweenStops): TrackItemBuilder {
+        return new TrackItemBuilder(name, timing, stops.stops);
     }
 
     build(): TrackItem {
-        const {name, timing, end, easing, stops, holdsBefore, holdsAfter} = this;
-        return {type: 'item', name, ...timing, end, easing, stops, holdsBefore, holdsAfter};
+        const {name, entryTiming, stops} = this;
+        return {type: 'item', name, ...entryTiming, stops};
     }
 
-    protected withTiming(timing: TrackEntry): TrackItemBuilder {
-        return new TrackItemBuilder(this.name, timing, this.easing, this.stops);
+    /** The whole iteration. */
+    protected get shownWindow(): readonly [Offset, Offset] {
+        return [0, 1];
     }
 }
 
-/**
- * A repeating sequence's run, with the builders of the entries in it: each of its iterations plays them as its first one does,
- * and every other one of an oscillation flips them.
- */
+/** A sequence's run, with the builders of the entries in it, which each of its iterations plays as its first one does. */
 export class TrackGroupBuilder extends TrackEntryBuilder {
-    private constructor(name: string | undefined, timing: TrackEntry, private readonly entries: readonly TrackEntryBuilder[]) {
+    private constructor(name: string | undefined, timing: EntryTiming, private readonly entries: readonly TrackEntryBuilder[]) {
         super(name, timing);
     }
 
     /**
-     * A repeating sequence's builder, with `entries`: its entries' builders as they play in its first iteration, laid over each other in stacking order,
+     * A sequence's builder, with `entries`: its entries' builders as they play in its first iteration, laid over each other in stacking order,
      * each over the ones before it, all of which show, with their holds. Throws without entries, or when one of them never ends.
      */
-    static of(name: string | undefined, timing: TrackEntry, entries: readonly TrackEntryBuilder[]): TrackGroupBuilder {
+    static of(name: string | undefined, timing: EntryTiming, entries: readonly TrackEntryBuilder[]): TrackGroupBuilder {
         if (!entries.length)
-            throw new Error("A repeating sequence's builder plays the entries in it in each of its iterations, but it was given none. Give it at least one.");
+            throw new Error("A group's builder plays the entries in it in each of its iterations, but it was given none. Give it at least one.");
         if (!entries.every(entry => entry.ends))
-            throw new Error("A repeating sequence's builder plays the entries in it in each of its iterations, so each one must end, but one of them repeats forever. Give it that one without its repeats.");
+            throw new Error("A group's builder plays the entries in it within each of its iterations, so each one must end, but one of them repeats forever. Cut that one where the group's iteration ends first.");
         return new TrackGroupBuilder(name, timing, entries);
     }
 
-    /** When its first entry starts. */
-    get start(): Seconds {
-        return this.firstEntry.start;
-    }
-
-    /** When its entries end in its last iteration. */
-    get end(): Seconds {
-        if (!this.ends) return Infinity;
-        const last = this.lastIterationIndex;
-        return this.iterationStartOf(last) + this.entriesEndIn(this.flipOf(last));
-    }
-
     build(): TrackGroup {
-        const {name, timing, end, entries, holdsBefore, holdsAfter} = this;
-        return {type: 'group', name, ...timing, end, entries: entries.map(entry => entry.build()), holdsBefore, holdsAfter};
+        const {name, entryTiming, entries} = this;
+        return {type: 'group', name, ...entryTiming, entries: entries.map(entry => entry.build())};
     }
 
-    protected withTiming(timing: TrackEntry): TrackGroupBuilder {
-        return new TrackGroupBuilder(this.name, timing, this.entries);
-    }
-
-    /** When the last of its entries ends in its first iteration. */
-    private get entriesEnd(): Seconds {
-        return Math.max(...this.entries.map(entry => entry.end));
-    }
-
-    /** How long after an iteration starts its entries end in it, when it flips as `flip` says. */
-    private entriesEndIn(flip: Oscillation | undefined): Seconds {
-        const {start, iterationDuration} = this.timing;
-        return flip ? start + iterationDuration - this.start : this.entriesEnd - start;
-    }
-
-    /** The topmost of its entries that start first. */
-    private get firstEntry(): TrackEntryBuilder {
-        return this.entries.reduce((first, entry) => entry.start <= first.start ? entry : first);
+    /** From where its first entry starts to where its last one ends, in its first iteration; the whole of an iteration without duration. */
+    protected get shownWindow(): readonly [Offset, Offset] {
+        const {start, duration} = this.timing;
+        if (duration === 0) return [0, 1];
+        const offsetOf = (time: Seconds) => (time - start) / duration;
+        return [offsetOf(Math.min(...this.entries.map(entry => entry.start))), offsetOf(Math.max(...this.entries.map(entry => entry.end)))];
     }
 }
