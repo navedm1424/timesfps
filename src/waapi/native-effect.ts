@@ -224,7 +224,7 @@ function effectEasingOf(entry: ResolvedTrackEntry): NativeEasing | undefined {
     const nativeEasing = nativeEasingOf(easing);
     if (!nativeEasing)
         throw new Error("WAAPI plays a sequence's easing as the easing of the sequence's effect, which takes only linear, cubic Bézier and steps easings, but this sequence's easing is none of them. Give the sequence one of those easings.");
-    const fillsIteration = extension.shownStart === 0 && extension.shownEnd === 1;
+    const fillsIteration = extension.visibleStart === 0 && extension.visibleEnd === 1;
     if (!fillsIteration || (extension instanceof RepeatingExtension && !repeatsNatively(entry)))
         throw new Error("WAAPI plays a sequence's easing as the easing of the sequence's effect, so the effect must play exactly the sequence's iterations, but this sequence would also hold in it: its entries leave part of its iteration empty, or it repeats with a repeat delay or in mirror mode. Let its entries fill its whole iteration and repeat it without a repeat delay in loop or reverse mode, or leave its easing linear.");
     return nativeEasing;

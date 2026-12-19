@@ -53,7 +53,7 @@ export class ResolvedTrackGroup implements MissingValuesResolvedEntry<string> {
     static of({name, start, duration, timingFunction}: TrackGroup, entries: readonly ResolvedTrackEntry[]): ResolvedTrackGroup {
         if (!entries.length)
             throw new Error("A group's iteration lays out the entries in it, but it was given none. Give it at least one.");
-        if (entries.some(entry => entry.timingFunction.extension.holdsBefore))
+        if (entries.some(entry => entry.timingFunction.domainStart === -Infinity))
             throw new Error("A group shows each of its entries only from where it starts, but one of them holds before. Hold none of a repeating sequence's entries before.");
         return new ResolvedTrackGroup(name, start, duration, timingFunction, entries);
     }

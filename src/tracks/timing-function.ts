@@ -25,6 +25,16 @@ export class TimingFunction {
         return this.extension.endOf(this.easing);
     }
 
+    /** Where it starts being defined: `-Infinity` when it holds before, and where it starts showing otherwise. */
+    get domainStart(): Progress {
+        return this.extension.holdsBefore ? -Infinity : this.start;
+    }
+
+    /** Where it stops being defined: `Infinity` when it holds after or never ends, and where it stops showing otherwise. */
+    get domainEnd(): Progress {
+        return this.extension.holdsAfter ? Infinity : this.end;
+    }
+
     /** Where its first iteration first reaches `offset`; outside 0–1, or where it never reaches it, the nearer end. */
     firstProgressAt(offset: Offset): Progress {
         return this.easing.inversesAt(offset)[0] ?? clamp(offset, 0, 1);
@@ -38,28 +48,28 @@ export interface ExtensionOptions {
     /** Whether it holds what it shows last once it ends. */
     holdsAfter: boolean;
     /** The offset at which what it extends starts showing in an iteration: 0 for an item, and where a group's first entry starts for a group. */
-    shownStart?: Offset;
+    visibleStart?: Offset;
     /** The offset at which what it extends stops showing in an iteration: 1 for an item, and where a group's last entry ends for a group. */
-    shownEnd?: Offset;
+    visibleEnd?: Offset;
 }
 
 /**
  * How a timing function carries its easing past its one iteration: its iterations, and what it holds before them, between them and after them.
- * What it extends shows from offset `shownStart` to `shownEnd` of each iteration. It holds what an iteration shows last until what the next one shows starts,
+ * What it extends shows from offset `visibleStart` to `visibleEnd` of each iteration. It holds what an iteration shows last until what the next one shows starts,
  * through the iteration's end, any repeat delay and the next one's start, and, as its options say, what it shows first before it starts
  * and what it shows last once it ends.
  */
 export abstract class Extension {
     readonly holdsBefore: boolean;
     readonly holdsAfter: boolean;
-    readonly shownStart: Offset;
-    readonly shownEnd: Offset;
+    readonly visibleStart: Offset;
+    readonly visibleEnd: Offset;
 
-    protected constructor({holdsBefore, holdsAfter, shownStart = 0, shownEnd = 1}: ExtensionOptions) {
+    protected constructor({holdsBefore, holdsAfter, visibleStart = 0, visibleEnd = 1}: ExtensionOptions) {
         this.holdsBefore = holdsBefore;
         this.holdsAfter = holdsAfter;
-        this.shownStart = shownStart;
-        this.shownEnd = shownEnd;
+        this.visibleStart = visibleStart;
+        this.visibleEnd = visibleEnd;
     }
 
     /** The index of its last iteration; `Infinity` when it never ends. */
@@ -126,10 +136,10 @@ export abstract class Extension {
 
     /**
      * Where what it extends shows in its iteration at `index`, as points of `easing`, the iteration's easing, whichever way the iteration plays it:
-     * where the easing reaches the shown offsets, or, in a mirrored iteration, where its mirrored offsets do.
+     * where the easing reaches `visibleStart` and `visibleEnd`, or, in a mirrored iteration, where it reaches their mirrored offsets.
      */
     private pointsShownIn(easing: Easing, index: number): readonly [number, number] {
-        const [start, end] = this.mirrors(index) ? [1 - this.shownEnd, 1 - this.shownStart] : [this.shownStart, this.shownEnd];
+        const [start, end] = this.mirrors(index) ? [1 - this.visibleEnd, 1 - this.visibleStart] : [this.visibleStart, this.visibleEnd];
         if (start === 0 && end === 1) return [0, 1];
         return [easing.inversesAt(start)[0] ?? 0, easing.inversesAt(end).at(-1) ?? 1];
     }

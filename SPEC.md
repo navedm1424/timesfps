@@ -822,7 +822,7 @@ Each has a name and an `EntryTiming`, and builds one entry of the track.
 | `holdsBefore`, `holdsAfter`, `holdBefore()`, `holdAfter()` | Whether it holds what it shows first before it, or what it shows last after it, and making it |
 | `build()` | Its entry of the track, a `TrackItem` or a `TrackGroup` (below), with its timing function |
 
-Its timing function is its easing with an extension (`extension`, private): a `NonRepeatingExtension` unless it repeats, and otherwise a `RepeatingExtension` with its repeat delay and cut as fractions of its duration, `repeatDelay / duration` and `(cut − start) / duration`. Both take its holds and where what it shows in each iteration starts and ends (`shownWindow`).
+Its timing function is its easing with an extension (`extension`, private): a `NonRepeatingExtension` unless it repeats, and otherwise a `RepeatingExtension` with its repeat delay and cut as fractions of its duration, `repeatDelay / duration` and `(cut − start) / duration`. Both take its holds and where what it shows in each iteration starts and ends (`visibleStart`, `visibleEnd`).
 
 **Timing functions** (`src/tracks/timing-function.ts`). A `TimingFunction(easing, extension)` is what an entry runs over its progress (§2.1): its easing over one iteration, carried past it by its extension.
 
@@ -830,9 +830,10 @@ Its timing function is its easing with an extension (`extension`, private): a `N
 |---|---|
 | `at(progress)` | The offset at `progress`, or `undefined` where it shows nothing: `extension.offsetAt(easing, progress)` |
 | `start`, `end` | Where it starts and stops showing, in progress (`startOf`, `endOf`). `end` is `Infinity` when it never stops |
+| `domainStart`, `domainEnd` | Where it starts and stops being defined, in progress: `-Infinity` when it holds before, and `Infinity` when it holds after or never ends; `start` and `end` otherwise |
 | `firstProgressAt(offset)` | Where its first iteration first reaches `offset` (`Easing.inversesAt`); outside 0–1, or where it never reaches it, the nearer end |
 
-An `Extension` has `holdsBefore` and `holdsAfter`, and `shownStart` and `shownEnd`, the offsets where what it extends starts and stops showing in each iteration (`ExtensionOptions`): 0 and 1 for an item, and where its first entry starts and its last one ends for a group. Its kinds:
+An `Extension` has `holdsBefore` and `holdsAfter`, and `visibleStart` and `visibleEnd`, the offsets where what it extends starts and stops showing in each iteration (`ExtensionOptions`): 0 and 1 for an item, and where its first entry starts and its last one ends for a group. Its kinds:
 
 | Part | `NonRepeatingExtension` | `RepeatingExtension(repetition, options)` |
 |---|---|---|
@@ -843,7 +844,7 @@ An `Extension` has `holdsBefore` and `holdsAfter`, and `shownStart` and `shownEn
 | `cut` | `Infinity` | as given, `Infinity` by default |
 
 A `Repetition` is `{repeatCount, repeatDelay, oscillation?, cut?}`, with `repeatDelay` and `cut` in progress. In progress, from these:
-- **Windows** (`windowOf(easing, i)`): where what iteration `i` shows, from the iteration's start. It runs between the points where the easing reaches the shown offsets: the first that reaches `shownStart` and the last that reaches `shownEnd`, or 0 and 1 where it never does, and exactly 0 and 1 when they're 0 and 1. A mirrored iteration takes the mirrored offsets, `1 − shownEnd` to `1 − shownStart`, and a reversed one turns the window around, from `1 − b` to `1 − a`.
+- **Windows** (`windowOf(easing, i)`): where what iteration `i` shows, from the iteration's start. It runs from the first point where the easing reaches `visibleStart` to the last where it reaches `visibleEnd`, or 0 and 1 where it never does, and exactly 0 and 1 when they're 0 and 1. A mirrored iteration takes the mirrored offsets, `1 − visibleEnd` to `1 − visibleStart`, and a reversed one turns the window around, from `1 − b` to `1 − a`.
 - **Start and end** (`startOf`, `endOf`): where the first iteration's window starts; and where the last one's ends, or where it's cut when that's earlier, or the cut when it never ends.
 - **Offsets** (`offsetAt(easing, progress)`): `undefined` before its start unless it holds before, and from its end on unless it holds after. Otherwise, at the progress clamped between them:
   - within an iteration's window, the easing's value there, at `1 − x` in a reversed iteration, and `1 −` that in a mirrored one;
@@ -929,7 +930,7 @@ WAAPI's iterations repeat the same keyframes back to back and can only flip thei
 
 **A group's easing on its effect** (`effectEasingOf`). WAAPI eases an effect's progress before its keyframes, so a group's easing can only go on an effect that plays exactly the group's iterations:
 - It needs a single native form (`nativeEasingOf`): linear, a cubic Bézier or steps, over its whole window. Any other easing, a spring or any added later, throws.
-- Its entries must fill its whole iteration (`shownStart` 0 and `shownEnd` 1), and, when it repeats, it must repeat natively (`repeatsNatively`): no repeat delay, and no mirror. Otherwise the effect would also hold, so it throws.
+- Its entries must fill its whole iteration (`visibleStart` 0 and `visibleEnd` 1), and, when it repeats, it must repeat natively (`repeatsNatively`): no repeat delay, and no mirror. Otherwise the effect would also hold, so it throws.
 - A group in another group plays in that group's effects, which can't also take its easing, so a group in a group can't have an easing of its own: that throws (`iterationPiecesOf`).
 - A reversed iteration plays as `alternate`, which eases `1 − u`, as the timing function does.
 
