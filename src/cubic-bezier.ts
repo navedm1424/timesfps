@@ -17,14 +17,14 @@ export class CubicBezier {
     ) {}
 
     coordinateAt(axis: Axis, t: number): number {
-        const [p0, p1, p2, p3] = this.coordinates(axis);
+        const [p0, p1, p2, p3] = this.#coordinates(axis);
         const u = 1 - t;
         return u * u * u * p0 + 3 * u * u * t * p1 + 3 * u * t * t * p2 + t * t * t * p3;
     }
 
     /** How fast the coordinate changes with `t`. */
     derivativeAt(axis: Axis, t: number): number {
-        const [p0, p1, p2, p3] = this.coordinates(axis);
+        const [p0, p1, p2, p3] = this.#coordinates(axis);
         const u = 1 - t;
         return 3 * (u * u * (p1 - p0) + 2 * u * t * (p2 - p1) + t * t * (p3 - p2));
     }
@@ -49,7 +49,7 @@ export class CubicBezier {
 
     /** The `t`s inside the curve at which the coordinate changes direction, in order: where its derivative, a quadratic, crosses 0. */
     turningParameters(axis: Axis): number[] {
-        const [p0, p1, p2, p3] = this.coordinates(axis);
+        const [p0, p1, p2, p3] = this.#coordinates(axis);
         const [d0, d1, d2] = [p1 - p0, p2 - p1, p3 - p2];
         const a = d0 - 2 * d1 + d2;
         const b = 2 * (d1 - d0);
@@ -64,7 +64,7 @@ export class CubicBezier {
 
     /** The `t` at which the coordinate's derivative is slowest or fastest, where its second derivative, a line, crosses 0. */
     inflectionParameter(axis: Axis): number | undefined {
-        const [p0, p1, p2, p3] = this.coordinates(axis);
+        const [p0, p1, p2, p3] = this.#coordinates(axis);
         const startCurvature = p2 - 2 * p1 + p0;
         const endCurvature = p3 - 2 * p2 + p1;
         if (startCurvature === endCurvature) return undefined;
@@ -85,7 +85,7 @@ export class CubicBezier {
         ];
     }
 
-    private coordinates(axis: Axis): [number, number, number, number] {
+    #coordinates(axis: Axis): [number, number, number, number] {
         return [this.start[axis], this.control1[axis], this.control2[axis], this.end[axis]];
     }
 }

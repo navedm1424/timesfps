@@ -3,12 +3,12 @@ import {
     checkPlaybackOptions,
     clampedDelay,
     clampedRepeats,
+    type DelayFunction,
     type PlaybackOptions,
     type RepeatDescriptor,
     repeatDescriptorOf,
     type RepeatOptions,
-    resolveDelay,
-    type Stagger
+    resolveDelay
 } from "./playback-options.ts";
 import {checkTransitionOptions, isTransitionKey, resolveTransition, type TransitionOptions} from "./transition.ts";
 import type {Seconds} from "./types.ts";
@@ -23,10 +23,10 @@ export class AnimationTiming {
     readonly duration: Seconds;
     /** The easing one iteration runs. */
     readonly easing: Easing;
-    /** Before its first iteration: every target's, or a stagger that gives each target's. */
-    readonly delay: Seconds | Stagger;
+    /** Before its first iteration: every target's, or a delay function that gives each target's. */
+    readonly delay: Seconds | DelayFunction;
     /** How it repeats after its first iteration. */
-    readonly repeat: RepeatDescriptor;
+    readonly repetition: RepeatDescriptor;
 
     private constructor(transition: TransitionOptions, options: PlaybackOptions = {}) {
         checkPlaybackOptions(options, "The timing");
@@ -36,7 +36,7 @@ export class AnimationTiming {
         this.duration = duration;
         this.easing = easing;
         this.delay = resolveDelay(delay);
-        this.repeat = repeatDescriptorOf(duration, repeatOptions);
+        this.repetition = repeatDescriptorOf(duration, repeatOptions);
     }
 
     /** A descriptor is split by key into its transition and its options. */

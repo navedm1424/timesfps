@@ -1,22 +1,15 @@
 import type {Easing} from "../easing.ts";
-import type {RepeatDescriptor} from "../playback-options.ts";
-import type {TweenStops} from "../tween-stops.ts";
-import type {Offset, Seconds} from "../types.ts";
-import {endTimeOf, startTimeOf, type TrackGroup, type TrackItem, type TrackStop} from "./track-entries.ts";
-import {type Extension, NonRepeatingExtension, RepeatingExtension, TimingFunction} from "./timing-function.ts";
+import type {TweenStop, TweenStops} from "../tween-stops.ts";
+import type {Offset, Position} from "../types.ts";
+import {IteratedTimingFunction, type NormalizedRepetition} from "./timing-function.ts";
+import type {TrackGroup, TrackItem} from "./track-entries.ts";
 
-/** When an entry starts, how long each of its iterations lasts, the easing each one runs, and how it repeats; one without duration doesn't repeat. */
+/** Where an entry starts and how long each of its iterations lasts, as positions in what it's in, the easing each one runs, and how it repeats. */
 export interface EntryTiming {
-    /** After the outermost definition starts. */
-    start: Seconds;
-    duration: Seconds;
+    start: Position;
+    duration: Position;
     easing: Easing;
-    repetition: RepeatDescriptor;
-}
-
-/** Whether it repeats; one without duration never does. */
-export function repeats({duration, repetition}: EntryTiming): boolean {
-    return duration > 0 && repetition.repeatCount > 0;
+    repetition: NormalizedRepetition;
 }
 
 /**
@@ -27,20 +20,20 @@ export function repeats({duration, repetition}: EntryTiming): boolean {
 export abstract class TrackEntryBuilder {
     #holdsBefore = false;
     #holdsAfter = false;
-    #cut: Seconds = Infinity;
+    #cut: Position = Infinity;
+    /** Its timing function with its holds and cut as they're set, made when first asked for. */
+    #timingFunction?: IteratedTimingFunction;
 
     protected constructor(readonly name: string | undefined, protected readonly timing: EntryTiming) {}
 
-    /** When it starts showing. */
-    get start(): Seconds {
-        const {timing: {start, duration}, timingFunction} = this;
-        return startTimeOf({start, duration, timingFunction});
+    /** Where it starts showing. */
+    get start(): Position {
+        return this.#positionAt(this.timingFunction.start);
     }
 
-    /** When it stops showing: where what its last iteration shows ends, or where it's cut; `Infinity` when it never ends. */
-    get end(): Seconds {
-        const {timing: {start, duration}, timingFunction} = this;
-        return endTimeOf({start, duration, timingFunction});
+    /** Where it stops showing: where what its last iteration shows ends, or where it's cut; `Infinity` when it never ends. */
+    get end(): Position {
+        return this.#positionAt(this.timingFunction.end);
     }
 
     /** Whether it ends: it doesn't when it repeats forever and isn't cut. */
@@ -48,9 +41,9 @@ export abstract class TrackEntryBuilder {
         return this.end !== Infinity;
     }
 
-    /** Whether it runs at `time`: from its start, up to but not at its end. */
-    runsAt(time: Seconds): boolean {
-        return this.start <= time && time < this.end;
+    /** Whether it runs at `position`: from its start, up to but not at its end. */
+    runsAt(position: Position): boolean {
+        return this.start <= position && position < this.end;
     }
 
     /** Whether it starts with or before `other`, and ends with or after it. */
@@ -71,16 +64,19 @@ export abstract class TrackEntryBuilder {
     /** Makes it hold the value it starts on before it starts. */
     holdBefore(): void {
         this.#holdsBefore = true;
+        this.#timingFunction = undefined;
     }
 
     /** Makes it hold the value it ends on after it ends. */
     holdAfter(): void {
         this.#holdsAfter = true;
+        this.#timingFunction = undefined;
     }
 
-    /** Makes it stop at `time`, even partway through an iteration: an entry that repeats forever stops where the group it's in ends. */
-    cutAt(time: Seconds): void {
-        this.#cut = time;
+    /** Makes it stop at `position`, even partway through an iteration: an entry that repeats forever stops where the group it's in ends. */
+    cutAt(position: Position): void {
+        this.#cut = position;
+        this.#timingFunction = undefined;
     }
 
     /** The track's entry, with its timing function. */
@@ -92,25 +88,32 @@ export abstract class TrackEntryBuilder {
     /** The offset at which what it runs stops showing in each iteration. */
     protected abstract get visibleEnd(): Offset;
 
-    /** Its easing, carried past one iteration by its extension, with its holds and its cut as they're set. */
-    protected get timingFunction(): TimingFunction {
-        return new TimingFunction(this.timing.easing, this.extension);
+    /** Its easing, played over its iterations, with its holds, where it's visible in each iteration, and its cut. */
+    protected get timingFunction(): IteratedTimingFunction {
+        return this.#timingFunction ??= this.#createTimingFunction();
     }
 
-    /** How its timing function carries its easing past one iteration: its repeats, its holds, where it's visible in each iteration, and its cut. */
-    private get extension(): Extension {
-        const {start, duration, repetition: {repeatCount, repeatDelay, oscillate}} = this.timing;
+    #createTimingFunction(): IteratedTimingFunction {
+        const {start, duration, easing, repetition} = this.timing;
         const {visibleStart, visibleEnd} = this;
-        const options = {holdsBefore: this.#holdsBefore, holdsAfter: this.#holdsAfter, visibleStart, visibleEnd};
-        if (!repeats(this.timing)) return new NonRepeatingExtension(options);
-        return new RepeatingExtension({repeatCount, repeatDelay: repeatDelay / duration, oscillation: oscillate, cut: (this.#cut - start) / duration}, options);
+        const cut = this.#cut === Infinity ? Infinity : (this.#cut - start) / duration;
+        return new IteratedTimingFunction(easing, repetition, {holdsBefore: this.#holdsBefore, holdsAfter: this.#holdsAfter, visibleStart, visibleEnd, cut});
+    }
+
+    /** The position at `progress`; an entry without duration is all at its start. */
+    #positionAt(progress: number): Position {
+        const {start, duration} = this.timing;
+        return duration === 0 ? start : start + duration * progress;
     }
 }
 
 /** An item entry's run through its stops, by its easing. */
 export class TrackItemBuilder extends TrackEntryBuilder {
-    private constructor(name: string | undefined, timing: EntryTiming, private readonly stops: readonly TrackStop[]) {
+    readonly #stops: readonly TweenStop[];
+
+    private constructor(name: string | undefined, timing: EntryTiming, stops: readonly TweenStop[]) {
         super(name, timing);
+        this.#stops = stops;
     }
 
     /** An item entry's builder. */
@@ -119,8 +122,8 @@ export class TrackItemBuilder extends TrackEntryBuilder {
     }
 
     build(): TrackItem {
-        const {name, timing: {start, duration}, timingFunction, stops} = this;
-        return {type: 'item', name, start, duration, timingFunction, stops};
+        const {name, timing: {start, duration}, timingFunction} = this;
+        return {type: 'item', name, start, duration, timingFunction, showsFrom: this.start, showsUntil: this.end, stops: this.#stops};
     }
 
     /** The iteration's start. */
@@ -136,15 +139,20 @@ export class TrackItemBuilder extends TrackEntryBuilder {
 
 /** A sequence's run, with the builders of the entries in it, which each of its iterations plays as its first one does. */
 export class TrackGroupBuilder extends TrackEntryBuilder {
-    private constructor(name: string | undefined, timing: EntryTiming, private readonly entries: readonly TrackEntryBuilder[]) {
+    readonly #entries: readonly TrackEntryBuilder[];
+
+    private constructor(name: string | undefined, timing: EntryTiming, entries: readonly TrackEntryBuilder[]) {
         super(name, timing);
+        this.#entries = entries;
     }
 
     /**
-     * A sequence's builder, with `entries`: its entries' builders as they play in its first iteration, laid over each other in stacking order,
-     * each over the ones before it, all of which show, with their holds. Throws without entries, or when one of them never ends.
+     * A sequence's builder, with `entries`: its entries' builders as they play in its iteration, positioned at offsets of it, laid over each other in stacking order,
+     * each over the ones before it, all of which show, with their holds. Throws without duration, without entries, or when one of them never ends.
      */
     static of(name: string | undefined, timing: EntryTiming, entries: readonly TrackEntryBuilder[]): TrackGroupBuilder {
+        if (timing.duration === 0)
+            throw new Error("A group's builder positions the entries in it at offsets of its iteration, but its iteration has no duration. Play the entries of a sequence without duration in what the sequence is in instead.");
         if (!entries.length)
             throw new Error("A group's builder plays the entries in it in each of its iterations, but it was given none. Give it at least one.");
         if (!entries.every(entry => entry.ends))
@@ -153,19 +161,17 @@ export class TrackGroupBuilder extends TrackEntryBuilder {
     }
 
     build(): TrackGroup {
-        const {name, timing: {start, duration}, timingFunction, entries} = this;
-        return {type: 'group', name, start, duration, timingFunction, entries: entries.map(entry => entry.build())};
+        const {name, timing: {start, duration}, timingFunction} = this;
+        return {type: 'group', name, start, duration, timingFunction, showsFrom: this.start, showsUntil: this.end, entries: this.#entries.map(entry => entry.build())};
     }
 
-    /** Where its first entry starts, in its first iteration; the iteration's start when it has no duration. */
+    /** Where its first entry starts in its iteration. */
     protected get visibleStart(): Offset {
-        const {start, duration} = this.timing;
-        return duration === 0 ? 0 : (Math.min(...this.entries.map(entry => entry.start)) - start) / duration;
+        return Math.min(...this.#entries.map(entry => entry.start));
     }
 
-    /** Where its last entry ends, in its first iteration; the iteration's end when it has no duration. */
+    /** Where its last entry ends in its iteration. */
     protected get visibleEnd(): Offset {
-        const {start, duration} = this.timing;
-        return duration === 0 ? 1 : (Math.max(...this.entries.map(entry => entry.end)) - start) / duration;
+        return Math.max(...this.#entries.map(entry => entry.end));
     }
 }

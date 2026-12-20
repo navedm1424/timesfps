@@ -82,9 +82,12 @@ type DefinitionEntryArgs = [definition: Definition, placement?: EntryPlacementOp
 
 /** Builds a sequence definition; every `add` gives a new builder, and positions can refer to the entries named before them. */
 export class SequenceDefinitionBuilder<Names extends string = never> {
-    private constructor(private readonly entries: readonly PendingEntry[], license?: typeof SEQUENCE_DEFINITION_CONSTRUCTION_LICENSE) {
+    readonly #entries: readonly PendingEntry[];
+
+    private constructor(entries: readonly PendingEntry[], license?: typeof SEQUENCE_DEFINITION_CONSTRUCTION_LICENSE) {
         if (license !== SEQUENCE_DEFINITION_CONSTRUCTION_LICENSE)
             throw new TypeError(isProduction() ? "Illegal constructor" : `Use ${sequence.name} to create a ${SequenceDefinitionBuilder.name}.`);
+        this.#entries = entries;
     }
 
     add<N extends string = never>(
@@ -99,12 +102,13 @@ export class SequenceDefinitionBuilder<Names extends string = never> {
     ): SequenceDefinitionBuilder<Names | N>;
     add(...args: InlineEntryArgs | DefinitionEntryArgs): SequenceDefinitionBuilder<string> {
         const [definition, {name, at}] = this.#isDefinitionEntry(args) ? [args[0], args[1] ?? {}] : this.#inlineEntryOf(args);
-        return new SequenceDefinitionBuilder([...this.entries, {name, at, definition}], SEQUENCE_DEFINITION_CONSTRUCTION_LICENSE);
+        return new SequenceDefinitionBuilder([...this.#entries, {name, at, definition}], SEQUENCE_DEFINITION_CONSTRUCTION_LICENSE);
     }
 
     #isDefinitionEntry(args: InlineEntryArgs | DefinitionEntryArgs): args is DefinitionEntryArgs {
         return args[0] instanceof AnimationDefinition || args[0] instanceof SequenceDefinition;
     }
+
     /** The inline entry's animation, and its placement. */
     #inlineEntryOf([target, values, timing, placement = {}]: InlineEntryArgs): [AnimationDefinition, EntryPlacementOptions<string, string>] {
         return [new AnimationDefinition(target, values, timing), placement];
@@ -112,7 +116,7 @@ export class SequenceDefinitionBuilder<Names extends string = never> {
 
     /** Names the unnamed entries in order, as `a` to `z`, then `aa` and on, skipping the names given. */
     build(): SequenceDefinition {
-        const givenNames = new Set(this.givenNames);
+        const givenNames = new Set(this.#givenNames);
         let builder: SequenceTimingBuilder<SequenceTimingEntries> = SequenceTiming.builder();
         const entries: SequenceDefinitionEntry[] = [];
         let ordinal = 0;
@@ -122,7 +126,7 @@ export class SequenceDefinitionBuilder<Names extends string = never> {
             while (givenNames.has(name));
             return name;
         };
-        for (const {name: givenName, at, definition} of this.entries) {
+        for (const {name: givenName, at, definition} of this.#entries) {
             const name = givenName ?? nextUnnamedName();
             if (definition instanceof SequenceDefinition) {
                 builder = builder.add(definition.timing, name, at);
@@ -135,8 +139,8 @@ export class SequenceDefinitionBuilder<Names extends string = never> {
         return createSequenceDefinition(entries, builder.build());
     }
 
-    private get givenNames(): string[] {
-        return this.entries.flatMap(({name}) => name === undefined ? [] : [name]);
+    get #givenNames(): string[] {
+        return this.#entries.flatMap(({name}) => name === undefined ? [] : [name]);
     }
 }
 

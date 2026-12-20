@@ -18,12 +18,12 @@ import type {NativeEffect} from "../src/waapi/native-effect.ts";
 import {cssEasingOf, type NativeEasing} from "../src/waapi/native-easing.ts";
 import {naming, type EntryPath} from "../src/naming.ts";
 import {TrackItemBuilder} from "../src/tracks/track-entry-builder.ts";
-import {dropCoveredEntries, resolveHolds} from "../src/tracks/track-layering.ts";
-import {type Track, type Tracks, TracksResolver} from "../src/tracks/tracks.ts";
+import {assignHolds, dropCoveredEntries} from "../src/tracks/track-layering.ts";
+import {createTracks, type Track, type Tracks} from "../src/tracks/tracks.ts";
 import type {TrackGroup, TrackItem} from "../src/tracks/track-entries.ts";
-import {NonRepeatingExtension, RepeatingExtension, TimingFunction} from "../src/tracks/timing-function.ts";
+import {IteratedTimingFunction} from "../src/tracks/timing-function.ts";
 import {TweenStops} from "../src/tween-stops.ts";
-import {type NativeEffects, NativeEffectsResolver} from "../src/waapi/native-effects.ts";
+import {createNativeEffects, type NativeEffects} from "../src/waapi/native-effects.ts";
 
 const element = {} as Element;
 const scope = {} as Element;
@@ -85,16 +85,22 @@ function sequenceEndOf(
     return sequencePlanOf(measuring, {...inMeasured(valuesByPath), next: line}, inMeasured(elementsByPath)).entries.get('next')!.start;
 }
 
-function animationTracksOf(timing: AnimationTiming, values: AnimationValues = line, elements = [element]): NativeEffects {
-    return NativeEffectsResolver.resolve(new TracksResolver(animationPlanOf(timing, elements, values), naming).resolve());
+function animationEffectsOf(timing: AnimationTiming, values: AnimationValues = line, elements = [element]): NativeEffects {
+    return createNativeEffects(createTracks(animationPlanOf(timing, elements, values), naming));
 }
 
-function sequenceTracksOf(
+function sequenceEffectsOf(
     timing: SequenceTiming,
     valuesByPath: { [path: EntryPath]: AnimationValues },
     elementsByPath: { [path: EntryPath]: Element[] } = {}
 ): NativeEffects {
-    return NativeEffectsResolver.resolve(new TracksResolver(sequencePlanOf(timing, valuesByPath, elementsByPath), naming).resolve());
+    return createNativeEffects(createTracks(sequencePlanOf(timing, valuesByPath, elementsByPath), naming));
+}
+
+/** The entry's timing function, which the tracks give as an iterated one. */
+function iteratedTimingFunctionOf({timingFunction}: TrackItem | TrackGroup): IteratedTimingFunction {
+    if (!(timingFunction instanceof IteratedTimingFunction)) throw new Error("The tracks give every entry an iterated timing function, but this entry has another kind.");
+    return timingFunction;
 }
 
 function timingOf({delay, duration, iterations, direction, fill}: NativeEffect) {
@@ -110,10 +116,10 @@ function closeTo(rows: number[][]) {
 }
 
 /** The easing's output at `x`, as a browser computes it. */
-function nativeProgressAt(easing: NativeEasing | undefined, x: number): number {
+function nativeOffsetAt(easing: NativeEasing | undefined, x: number): number {
     if (!easing || easing.type === 'linear') return x;
-    if (easing.type === 'cubic-bezier') return new CubicBezierEasing(easing.definition).at(x);
-    if (easing.type === 'steps') return new StepsEasing(easing.definition).at(x);
+    if (easing.type === 'cubic-bezier') return new CubicBezierEasing(easing.params).at(x);
+    if (easing.type === 'steps') return new StepsEasing(easing.params).at(x);
 
     const {points} = easing;
     if (x >= points.at(-1)!.input) return points.at(-1)!.output;
@@ -128,7 +134,7 @@ function keyframesValueAt(keyframes: readonly NativeKeyframe[], progress: number
     const from = keyframes[index]!;
     const to = keyframes[index + 1]!;
     if (to.offset === from.offset) return Number(to.value);
-    return lerp(Number(from.value), Number(to.value), nativeProgressAt(from.easing, (progress - from.offset) / (to.offset - from.offset)));
+    return lerp(Number(from.value), Number(to.value), nativeOffsetAt(from.easing, (progress - from.offset) / (to.offset - from.offset)));
 }
 
 /** The effect's value at `time`, or undefined when it has none then, as a browser computes it. */
@@ -150,7 +156,7 @@ function effectValueAt(effect: NativeEffect, time: number): number | undefined {
     const backwards = direction === 'reverse'
         || (direction === 'alternate' && iteration % 2 === 1)
         || (direction === 'alternate-reverse' && iteration % 2 === 0);
-    return keyframesValueAt(effect.keyframes, nativeProgressAt(effect.easing, backwards ? 1 - x : x));
+    return keyframesValueAt(effect.keyframes, nativeOffsetAt(effect.easing, backwards ? 1 - x : x));
 }
 
 /** The value the track shows at `time`: the last effect that has one, as later effects show over earlier ones. */
@@ -160,8 +166,8 @@ function trackValueAt(effects: readonly NativeEffect[], time: number): number | 
     return value;
 }
 
-/** The easing's progress at `x`, with its start and end values at its edges. */
-function easedProgressAt(easing: Easing, x: number): number {
+/** The easing's offset at `x`, with its start and end values at its edges. */
+function easedOffsetAt(easing: Easing, x: number): number {
     if (x <= 0) return easing.startValue;
     if (x >= 1) return easing.endValue;
     return easing.at(x);
@@ -172,9 +178,9 @@ function definedValueAt(easing: Easing, stops: NumericStops, iterationDuration: 
     const {repeat: repeatCount = 0, repeatDelay = 0, repeatMode = 'loop'} = options;
     const iteration = Math.min(Math.floor(time / (iterationDuration + repeatDelay)), repeatCount);
     const x = Math.min((time - iteration * (iterationDuration + repeatDelay)) / iterationDuration, 1);
-    if (iteration % 2 === 0 || repeatMode === 'loop') return stops.valueAt(easedProgressAt(easing, x));
-    if (repeatMode === 'reverse') return stops.valueAt(easedProgressAt(easing, 1 - x));
-    return reversedOf(stops).valueAt(easedProgressAt(easing, x));
+    if (iteration % 2 === 0 || repeatMode === 'loop') return stops.valueAt(easedOffsetAt(easing, x));
+    if (repeatMode === 'reverse') return stops.valueAt(easedOffsetAt(easing, 1 - x));
+    return reversedOf(stops).valueAt(easedOffsetAt(easing, x));
 }
 
 describe("plans", () => {
@@ -223,13 +229,13 @@ describe("plans", () => {
 
     it("gives how an animation repeats: by its count, delay and oscillation, a reverse flipping its time and a mirror its values", () => {
         const repeatDescriptorOf = (options: RepeatOptions) => {
-            const {repeatCount, repeatDelay, oscillate} = animationPlanOf(AnimationTiming.of({duration: 1}, options), [element]).repetition;
-            return {repeatCount, repeatDelay, oscillate};
+            const {repeatCount, repeatDelay, oscillation} = animationPlanOf(AnimationTiming.of({duration: 1}, options), [element]).repetition;
+            return {repeatCount, repeatDelay, oscillation};
         };
-        expect(repeatDescriptorOf({})).toEqual({repeatCount: 0, repeatDelay: 0, oscillate: undefined});
-        expect(repeatDescriptorOf({repeat: 2, repeatDelay: 0.5})).toEqual({repeatCount: 2, repeatDelay: 0.5, oscillate: undefined});
-        expect(repeatDescriptorOf({repeat: Infinity, repeatMode: 'reverse'})).toEqual({repeatCount: Infinity, repeatDelay: 0, oscillate: 'time'});
-        expect(repeatDescriptorOf({repeat: 1, repeatDelay: 1, repeatMode: 'mirror'})).toEqual({repeatCount: 1, repeatDelay: 1, oscillate: 'values'});
+        expect(repeatDescriptorOf({})).toEqual({repeatCount: 0, repeatDelay: 0, oscillation: undefined});
+        expect(repeatDescriptorOf({repeat: 2, repeatDelay: 0.5})).toEqual({repeatCount: 2, repeatDelay: 0.5, oscillation: undefined});
+        expect(repeatDescriptorOf({repeat: Infinity, repeatMode: 'reverse'})).toEqual({repeatCount: Infinity, repeatDelay: 0, oscillation: 'time'});
+        expect(repeatDescriptorOf({repeat: 1, repeatDelay: 1, repeatMode: 'mirror'})).toEqual({repeatCount: 1, repeatDelay: 1, oscillation: 'values'});
     });
 
     it("doesn't repeat an animation without duration, nor a sequence", () => {
@@ -302,16 +308,16 @@ describe("plans", () => {
 
 });
 
-describe("NativeEffectsResolver plans", () => {
+describe("createNativeEffects plans", () => {
     const play = {duration: 1};
-    const effectsOf = (timing: AnimationTiming) => animationTracksOf(timing).get(element)!.x!;
+    const effectsOf = (timing: AnimationTiming) => animationEffectsOf(timing).get(element)!.x!;
     const repeats = (options: PlaybackOptions) => effectsOf(AnimationTiming.of(play, {repeatDelay: 0.5, ...options}));
 
     it("plays once with the easing on the effect and the stops as keyframes", () => {
         const [effect, ...rest] = effectsOf(AnimationTiming.of({duration: 1, easing: 'easeInOut'}));
         expect(rest).toEqual([]);
         expect(timingOf(effect!)).toEqual({delay: 0, duration: 1, iterations: 1, direction: 'normal', fill: 'both'});
-        expect(effect!.easing).toEqual({type: 'cubic-bezier', definition: [0.42, 0, 0.58, 1]});
+        expect(effect!.easing).toEqual({type: 'cubic-bezier', params: [0.42, 0, 0.58, 1]});
         expect(keyframesOf(effect!)).toEqual([[0, 0], [1, 1]]);
     });
 
@@ -366,7 +372,7 @@ describe("NativeEffectsResolver plans", () => {
     });
 
     it("puts each keyframe's easing on the way to the next one", () => {
-        const [repeating] = animationTracksOf(AnimationTiming.of({duration: 1, easing: 'easeIn'}, {repeat: 1, repeatDelay: 0.5})).get(element)!.x!;
+        const [repeating] = animationEffectsOf(AnimationTiming.of({duration: 1, easing: 'easeIn'}, {repeat: 1, repeatDelay: 0.5})).get(element)!.x!;
         expect(repeating!.keyframes.map(({easing}) => easing?.type)).toEqual(['cubic-bezier', undefined, undefined]);
     });
 
@@ -385,7 +391,7 @@ describe("NativeEffectsResolver plans", () => {
     it("adds each element's staggered delay to its effects", () => {
         const elements = [{} as Element, {} as Element, {} as Element];
         const timing = AnimationTiming.of({duration: 1}, {repeat: 2, repeatDelay: 0.5, repeatMode: 'loop', delay: index => index * 0.25});
-        const tracks = animationTracksOf(timing, line, elements);
+        const tracks = animationEffectsOf(timing, line, elements);
         expect(elements.map(element => tracks.get(element)!.x!.map(({delay}) => delay))).toEqual([[0, 3], [0.25, 3.25], [0.5, 3.5]]);
     });
 });
@@ -413,7 +419,7 @@ function expectTrackToFollow(effects: readonly NativeEffect[], definedAt: (time:
     }
 }
 
-describe("NativeEffectsResolver values", () => {
+describe("createNativeEffects values", () => {
     const repeatings: RepeatOptions[] = [
         {},
         {repeat: 2, repeatMode: 'loop'},
@@ -429,7 +435,7 @@ describe("NativeEffectsResolver values", () => {
             for (const options of repeatings) {
                 const timing = AnimationTiming.of(transition, options);
                 const {duration, easing} = timing;
-                const effects = animationTracksOf(timing, valuesWithStop).get(element)!.x!;
+                const effects = animationEffectsOf(timing, valuesWithStop).get(element)!.x!;
                 const definedAt = (time: number) => definedValueAt(easing, stopsWithStop, duration, options, time);
                 expectTrackToFollow(effects, definedAt, tolerance, 10, JSON.stringify(options));
             }
@@ -437,7 +443,7 @@ describe("NativeEffectsResolver values", () => {
     }
 });
 
-describe("NativeEffectsResolver sequences", () => {
+describe("createNativeEffects sequences", () => {
     const sample = (effects: readonly NativeEffect[], times: number[]) => times.map(time => trackValueAt(effects, time));
 
     it("keeps entries that don't overlap apart, in the order they start, each holding after it and only the first before it", () => {
@@ -445,7 +451,7 @@ describe("NativeEffectsResolver sequences", () => {
             .add(AnimationTiming.of({duration: 1}), 'a', 2)
             .add(AnimationTiming.of({duration: 1}), 'b', 0)
             .build();
-        const effects = sequenceTracksOf(sequence, {a: {x: {0: 0, 1: 1}}, b: {x: {0: 5, 1: 6}}}).get(element)!.x!;
+        const effects = sequenceEffectsOf(sequence, {a: {x: {0: 0, 1: 1}}, b: {x: {0: 5, 1: 6}}}).get(element)!.x!;
         expect(effects.map(({name, delay, fill}) => ({name, delay, fill}))).toEqual([{name: 'b', delay: 0, fill: 'both'}, {name: 'a', delay: 2, fill: 'forwards'}]);
         expect(sample(effects, [1.5, 2.5, 4])).toEqual([6, 0.5, 1]);
     });
@@ -455,7 +461,7 @@ describe("NativeEffectsResolver sequences", () => {
             .add(AnimationTiming.of({duration: 1}), 'a')
             .add(AnimationTiming.of({duration: 1}), 'b')
             .build();
-        expect(sequenceTracksOf(sequence, {a: line, b: line}).get(element)!.x!.map(({name}) => name)).toEqual(['a', 'b']);
+        expect(sequenceEffectsOf(sequence, {a: line, b: line}).get(element)!.x!.map(({name}) => name)).toEqual(['a', 'b']);
     });
 
     it("layers entries that overlap, the one that starts later over the earlier, whichever is declared first", () => {
@@ -463,7 +469,7 @@ describe("NativeEffectsResolver sequences", () => {
             .add(AnimationTiming.of({duration: 2}), 'a', 0.5)
             .add(AnimationTiming.of({duration: 1}), 'b', 0)
             .build();
-        const effects = sequenceTracksOf(sequence, {a: {x: line.x}, b: {x: line.x}}).get(element)!.x!;
+        const effects = sequenceEffectsOf(sequence, {a: {x: line.x}, b: {x: line.x}}).get(element)!.x!;
         expect(effects.map(effect => ({name: effect.name, ...timingOf(effect)}))).toEqual([
             {name: 'b', delay: 0, duration: 1, iterations: 1, direction: 'normal', fill: 'both'},
             {name: 'a', delay: 0.5, duration: 2, iterations: 1, direction: 'normal', fill: 'forwards'}
@@ -476,7 +482,7 @@ describe("NativeEffectsResolver sequences", () => {
             .add(AnimationTiming.of({duration: 2}), 'a', 0)
             .add(AnimationTiming.of({duration: 1}), 'b', 0)
             .build();
-        const effects = sequenceTracksOf(sequence, {a: {x: line.x}, b: {x: {0: 5, 1: 6}}}).get(element)!.x!;
+        const effects = sequenceEffectsOf(sequence, {a: {x: line.x}, b: {x: {0: 5, 1: 6}}}).get(element)!.x!;
         expect(sample(effects, [0.5, 1.5])).toEqual(closeTo([[5.5, 0.75]])[0]);
     });
 
@@ -485,7 +491,7 @@ describe("NativeEffectsResolver sequences", () => {
             .add(AnimationTiming.of({duration: 1}, {repeat: 2}), 'a')
             .add(AnimationTiming.of({duration: 0.5}), 'b', 1.5)
             .build();
-        const effects = sequenceTracksOf(sequence, {a: line, b: {x: {0: 5, 1: 6}}}).get(element)!.x!;
+        const effects = sequenceEffectsOf(sequence, {a: line, b: {x: {0: 5, 1: 6}}}).get(element)!.x!;
         expect(effects.map(timingOf)).toEqual([
             {delay: 0, duration: 1, iterations: 3, direction: 'normal', fill: 'both'},
             {delay: 1.5, duration: 0.5, iterations: 1, direction: 'normal', fill: 'none'}
@@ -498,7 +504,7 @@ describe("NativeEffectsResolver sequences", () => {
             .add(AnimationTiming.of({duration: 2}), 'a')
             .add(AnimationTiming.of({duration: 0}), 'b', 1)
             .build();
-        expect(sequenceTracksOf(sequence, {a: line, b: {x: {0: 5, 1: 6}}}).get(element)!.x!.map(({name}) => name)).toEqual(['a', 'b']);
+        expect(sequenceEffectsOf(sequence, {a: line, b: {x: {0: 5, 1: 6}}}).get(element)!.x!.map(({name}) => name)).toEqual(['a', 'b']);
     });
 
     it("layers an entry that repeats forever between the entries that start before and after it", () => {
@@ -507,7 +513,7 @@ describe("NativeEffectsResolver sequences", () => {
             .add(AnimationTiming.of({duration: 1}, {repeat: Infinity}), 'i', 1)
             .add(AnimationTiming.of({duration: 1.5}), 'b', 1.5)
             .build();
-        const effects = sequenceTracksOf(sequence, {a: line, i: {x: {0: 10, 1: 11}}, b: {x: {0: 5, 1: 6}}}).get(element)!.x!;
+        const effects = sequenceEffectsOf(sequence, {a: line, i: {x: {0: 10, 1: 11}}, b: {x: {0: 5, 1: 6}}}).get(element)!.x!;
         expect(effects.map(({name}) => name)).toEqual(['a', 'i', 'b']);
         expect(sample(effects, [0.5, 1.25, 2.25, 3.5])).toEqual(closeTo([[0.25, 10.25, 5.5, 10.5]])[0]);
     });
@@ -517,7 +523,7 @@ describe("NativeEffectsResolver sequences", () => {
             .add(AnimationTiming.of({duration: 1}, {repeat: Infinity}), 'a')
             .add(AnimationTiming.of({duration: 1}), 'b', 2)
             .build();
-        const effects = sequenceTracksOf(sequence, {a: line, b: {x: {0: 5, 1: 6}}}).get(element)!.x!;
+        const effects = sequenceEffectsOf(sequence, {a: line, b: {x: {0: 5, 1: 6}}}).get(element)!.x!;
         expect(effects.map(({name, iterations, fill}) => ({name, iterations, fill})))
             .toEqual([{name: 'a', iterations: Infinity, fill: 'backwards'}, {name: 'b', iterations: 1, fill: 'none'}]);
         expect(sample(effects, [2.5, 3.5])).toEqual(closeTo([[5.5, 0.5]])[0]);
@@ -529,7 +535,7 @@ describe("NativeEffectsResolver sequences", () => {
             .add(AnimationTiming.of({duration: 0}), 'b', '+0.5')
             .add(AnimationTiming.of({duration: 1}), 'c', '+0.5')
             .build();
-        const effects = sequenceTracksOf(sequence, {a: {x: line.x}, b: {x: {0: 0.25, 1: 0.75}}, c: {x: {0: 0.75, 1: 0}}}).get(element)!.x!;
+        const effects = sequenceEffectsOf(sequence, {a: {x: line.x}, b: {x: {0: 0.25, 1: 0.75}}, c: {x: {0: 0.75, 1: 0}}}).get(element)!.x!;
         expect(sample(effects, [1.25, 1.75, 2.5, 3.5])).toEqual(closeTo([[1, 0.75, 0.375, 0]])[0]);
     });
 
@@ -538,13 +544,13 @@ describe("NativeEffectsResolver sequences", () => {
             .add(AnimationTiming.of({duration: 0.5}), 'a', 0.25)
             .add(AnimationTiming.of({duration: 1}), 'b', 0)
             .build();
-        const effects = sequenceTracksOf(sequence, {a: {x: {0: 5, 1: 6}}, b: {x: line.x}}).get(element)!.x!;
+        const effects = sequenceEffectsOf(sequence, {a: {x: {0: 5, 1: 6}}, b: {x: line.x}}).get(element)!.x!;
         expect(effects).toHaveLength(2);
         expect(sample(effects, [0.125, 0.5, 0.875])).toEqual(closeTo([[0.125, 5.5, 0.875]])[0]);
     });
 });
 
-describe("NativeEffectsResolver missing values", () => {
+describe("createNativeEffects missing values", () => {
     const sample = (effects: readonly NativeEffect[], times: number[]) => times.map(time => trackValueAt(effects, time));
 
     it("ends an entry without a value at 1 and nothing under it on the property's current value, whatever comes after it", () => {
@@ -552,7 +558,7 @@ describe("NativeEffectsResolver missing values", () => {
             .add(AnimationTiming.of({duration: 1}), 'a')
             .add(AnimationTiming.of({duration: 1}), 'b', '+0.5')
             .build();
-        const [a] = sequenceTracksOf(sequence, {a: {x: {0: 0}}, b: {x: {0: 5, 1: 6}}}).get(element)!.x!;
+        const [a] = sequenceEffectsOf(sequence, {a: {x: {0: 0}}, b: {x: {0: 5, 1: 6}}}).get(element)!.x!;
         expect(keyframesOf(a!)).toEqual([[0, 0], [1, 0.25]]);
     });
 
@@ -561,7 +567,7 @@ describe("NativeEffectsResolver missing values", () => {
             .add(AnimationTiming.of({duration: 1}), 'a')
             .add(AnimationTiming.of({duration: 1}), 'b', 0.5)
             .build();
-        const [, b] = sequenceTracksOf(sequence, {a: line, b: {x: {0: 3}}}).get(element)!.x!;
+        const [, b] = sequenceEffectsOf(sequence, {a: line, b: {x: {0: 3}}}).get(element)!.x!;
         expect(keyframesOf(b!)).toEqual([[0, 3], [1, 1]]);
     });
 
@@ -570,7 +576,7 @@ describe("NativeEffectsResolver missing values", () => {
             .add(AnimationTiming.of({duration: 1}), 'a')
             .add(AnimationTiming.of({duration: 1}), 'b', '-0.5')
             .build();
-        const effects = sequenceTracksOf(sequence, {a: {x: {0: 0, 1: 1}}, b: {x: {1: 2}}}).get(element)!.x!;
+        const effects = sequenceEffectsOf(sequence, {a: {x: {0: 0, 1: 1}}, b: {x: {1: 2}}}).get(element)!.x!;
         expect(sample(effects, [0.25, 0.75, 1.5])).toEqual(closeTo([[0.25, 0.875, 2]])[0]);
     });
 
@@ -579,7 +585,7 @@ describe("NativeEffectsResolver missing values", () => {
             .add(AnimationTiming.of({duration: 2}), 'a')
             .add(AnimationTiming.of({duration: 0.5}), 'b', 0.5)
             .build();
-        const effects = sequenceTracksOf(sequence, {a: line, b: {x: {0: 3}}}).get(element)!.x!;
+        const effects = sequenceEffectsOf(sequence, {a: line, b: {x: {0: 3}}}).get(element)!.x!;
         expect(sample(effects, [0.75])).toEqual(closeTo([[1.75]])[0]);
     });
 
@@ -588,7 +594,7 @@ describe("NativeEffectsResolver missing values", () => {
             .add(AnimationTiming.of({duration: 1}, {repeat: Infinity}), 'a')
             .add(AnimationTiming.of({duration: 1}), 'b', 1.5)
             .build();
-        const [, b] = sequenceTracksOf(sequence, {a: {x: {0: 0, 0.5: 0.7, 1: 1}}, b: {x: {1: 6}}}).get(element)!.x!;
+        const [, b] = sequenceEffectsOf(sequence, {a: {x: {0: 0, 0.5: 0.7, 1: 1}}, b: {x: {1: 6}}}).get(element)!.x!;
         expect(keyframesOf(b!)).toEqual([[0, 0.7], [1, 6]]);
     });
 
@@ -597,7 +603,7 @@ describe("NativeEffectsResolver missing values", () => {
             .add(AnimationTiming.of({duration: 2}), 'a')
             .add(AnimationTiming.of({duration: 2}), 'b', 0)
             .build();
-        const effects = sequenceTracksOf(sequence, {a: line, b: {x: {0.5: 6}}}).get(element)!.x!;
+        const effects = sequenceEffectsOf(sequence, {a: line, b: {x: {0.5: 6}}}).get(element)!.x!;
         expect(sample(effects, [0, 2])).toEqual([0.25, 0.25]);
     });
 
@@ -607,20 +613,20 @@ describe("NativeEffectsResolver missing values", () => {
             .add(AnimationTiming.of({duration: 1}), 'b', 0)
             .add(AnimationTiming.of({duration: 0}), 'n', 0)
             .build();
-        const [a] = sequenceTracksOf(sequence, {a: {x: {1: 1}}, b: line, n: {x: {0: 7, 1: 9}}}).get(element)!.x!;
+        const [a] = sequenceEffectsOf(sequence, {a: {x: {1: 1}}, b: line, n: {x: {0: 7, 1: 9}}}).get(element)!.x!;
         expect(keyframesOf(a!)[0]).toEqual([0, 0.25]);
     });
 
     it("starts an entry without a value at 0 and nothing before it from the property's current value", () => {
-        const effects = animationTracksOf(AnimationTiming.of({duration: 1}), {x: {1: 1}}).get(element)!.x!;
+        const effects = animationEffectsOf(AnimationTiming.of({duration: 1}), {x: {1: 1}}).get(element)!.x!;
         expect(keyframesOf(effects[0]!)).toEqual([[0, 0.25], [1, 1]]);
     });
 });
 
-describe("NativeEffectsResolver repeating sequences", () => {
+describe("createNativeEffects repeating sequences", () => {
     const sample = (effects: readonly NativeEffect[], times: number[]) => times.map(time => trackValueAt(effects, time));
     const effectsOf = (timing: SequenceTiming, repeatsByPath: { [path: EntryPath]: SequenceRepeats }, valuesByPath: { [path: EntryPath]: AnimationValues }) =>
-        NativeEffectsResolver.resolve(new TracksResolver(withRepeats(sequencePlanOf(timing, valuesByPath), repeatsByPath), naming).resolve()).get(element)!.x!;
+        createNativeEffects(createTracks(withRepeats(sequencePlanOf(timing, valuesByPath), repeatsByPath), naming)).get(element)!.x!;
 
     it("merges a repeating sequence's entries into one entry that repeats as the sequence does, each end held until the next entry starts", () => {
         const s = SequenceTiming.builder()
@@ -657,7 +663,7 @@ describe("NativeEffectsResolver repeating sequences", () => {
             .add(AnimationTiming.of({duration: 1}), 'a', 0)
             .add(AnimationTiming.of({duration: 1}), 'b', 1.5)
             .build();
-        const effects = effectsOf(SequenceTiming.builder().add(s, 's').build(), {s: {repeatCount: 1, oscillate: 'values'}}, {'s>a': line, 's>b': {x: {0: 5, 1: 6}}});
+        const effects = effectsOf(SequenceTiming.builder().add(s, 's').build(), {s: {repeatCount: 1, oscillation: 'values'}}, {'s>a': line, 's>b': {x: {0: 5, 1: 6}}});
         expect(sample(effects, [0.5, 2, 3, 3.75, 4.5, 6])).toEqual(closeTo([[0.5, 5.5, 5.5, 1, 0.5, 0]])[0]);
     });
 
@@ -685,7 +691,7 @@ describe("NativeEffectsResolver repeating sequences", () => {
             .build();
         const effects = effectsOf(
             SequenceTiming.builder().add(s, 's').build(),
-            {'s': {repeatCount: 1, oscillate: 'values'}, 's>i': {repeatCount: 1, oscillate: 'values'}},
+            {'s': {repeatCount: 1, oscillation: 'values'}, 's>i': {repeatCount: 1, oscillation: 'values'}},
             {'s>i>a': line, 's>c': {x: {0: 5, 1: 6}}}
         );
         // The second iteration plays the first back to front, each part from its end values to its start ones: the inner sequence's flipped iteration comes back unflipped.
@@ -747,7 +753,7 @@ describe("NativeEffectsResolver repeating sequences", () => {
             .add(t, 't', 0)
             .add(AnimationTiming.of({duration: 0.5}), 'b', 2.5)
             .build();
-        const effects = effectsOf(SequenceTiming.builder().add(s, 's').build(), {s: {repeatCount: 1}, 's>t': {repeatCount: 1, oscillate: 'values'}}, {'s>t>a': line, 's>b': {x: {0: 5, 1: 6}}});
+        const effects = effectsOf(SequenceTiming.builder().add(s, 's').build(), {s: {repeatCount: 1}, 's>t': {repeatCount: 1, oscillation: 'values'}}, {'s>t>a': line, 's>b': {x: {0: 5, 1: 6}}});
         expect(effects.map(effect => ({name: effect.name, ...timingOf(effect)})))
             .toEqual([{name: 's>t>a+s>b', delay: 0, duration: 3, iterations: 2, direction: 'normal', fill: 'both'}]);
         expect(sample(effects, [0.5, 1.25, 2.25, 2.75, 3.5, 4.25, 5.25, 5.75])).toEqual(closeTo([[0.5, 0.75, 0, 5.5, 0.5, 0.75, 0, 5.5]])[0]);
@@ -842,29 +848,28 @@ describe("NativeEffectsResolver repeating sequences", () => {
             .add(s, 's', 0)
             .add(AnimationTiming.of({duration: 1}), 'n', 4)
             .build();
-        const effects = effectsOf(sequence, {s: {repeatCount: 2, repeatDelay: 1, oscillate: 'time'}}, {'s>j': {x: {0: 2, 1: 3}}, 's>b': line, n: {x: {1: 5}}});
+        const effects = effectsOf(sequence, {s: {repeatCount: 2, repeatDelay: 1, oscillation: 'time'}}, {'s>j': {x: {0: 2, 1: 3}}, 's>b': line, n: {x: {1: 5}}});
         expect(keyframesOf(effects.at(-1)!)).toEqual([[0, 2], [1, 5]]);
     });
 });
 
-describe("TracksResolver", () => {
+describe("createTracks", () => {
     type EntryShape = Pick<TrackItem | TrackGroup, 'type' | 'name' | 'start'> & { repeatCount: number; holdsBefore: boolean; holdsAfter: boolean; entries?: EntryShape[] };
     const shapeOf = (entry: TrackItem | TrackGroup): EntryShape => {
-        const {type, name, start, timingFunction: {extension}} = entry;
-        const {holdsBefore, holdsAfter} = extension;
-        const repeatCount = extension instanceof RepeatingExtension ? extension.repeatCount : 0;
+        const {type, name, start} = entry;
+        const {repeatCount, holdsBefore, holdsAfter} = iteratedTimingFunctionOf(entry);
         return {type, name, start, repeatCount, holdsBefore, holdsAfter, ...(entry.type === 'group' && {entries: entry.entries.map(shapeOf)})};
     };
     const trackOf = (timing: SequenceTiming, repeatsByPath: { [path: EntryPath]: SequenceRepeats }, valuesByPath: { [path: EntryPath]: AnimationValues }): Track =>
-        new TracksResolver(withRepeats(sequencePlanOf(timing, valuesByPath), repeatsByPath), naming).resolve().get(element)!.x!;
+        createTracks(withRepeats(sequencePlanOf(timing, valuesByPath), repeatsByPath), naming).get(element)!.x!;
 
-    it("keeps a repeating sequence as a group of its entries, a repeating sequence in it as a group too, each with its own repeats", () => {
+    it("keeps a repeating sequence as a group of its entries, at offsets of its iteration, a repeating sequence in it as a group too, each with its own repeats", () => {
         const t = SequenceTiming.builder().add(AnimationTiming.of({duration: 1}), 'a').build();
         const s = SequenceTiming.builder()
             .add(t, 't', 0)
             .add(AnimationTiming.of({duration: 0.5}), 'b', 2.5)
             .build();
-        const track = trackOf(SequenceTiming.builder().add(s, 's').build(), {s: {repeatCount: 1}, 's>t': {repeatCount: 1, oscillate: 'values'}}, {'s>t>a': line, 's>b': line});
+        const track = trackOf(SequenceTiming.builder().add(s, 's').build(), {s: {repeatCount: 1}, 's>t': {repeatCount: 1, oscillation: 'values'}}, {'s>t>a': line, 's>b': line});
         expect(track.map(shapeOf)).toEqual([{
             type: 'group', name: 's>t>a+s>b', start: 0, repeatCount: 1, holdsBefore: true, holdsAfter: true, entries: [
                 {
@@ -872,7 +877,7 @@ describe("TracksResolver", () => {
                         {type: 'item', name: 's>t>a', start: 0, repeatCount: 0, holdsBefore: false, holdsAfter: true}
                     ]
                 },
-                {type: 'item', name: 's>b', start: 2.5, repeatCount: 0, holdsBefore: false, holdsAfter: true}
+                {type: 'item', name: 's>b', start: 2.5 / 3, repeatCount: 0, holdsBefore: false, holdsAfter: true}
             ]
         }]);
     });
@@ -900,7 +905,7 @@ describe("TracksResolver", () => {
             {
                 type: 'group', name: 's>a+s>b', start: 0, repeatCount: 1, holdsBefore: true, holdsAfter: false, entries: [
                     {type: 'item', name: 's>a', start: 0, repeatCount: 0, holdsBefore: false, holdsAfter: true},
-                    {type: 'item', name: 's>b', start: 1, repeatCount: 0, holdsBefore: false, holdsAfter: true}
+                    {type: 'item', name: 's>b', start: 1 / 2, repeatCount: 0, holdsBefore: false, holdsAfter: true}
                 ]
             }
         ]);
@@ -925,7 +930,7 @@ describe("TracksResolver", () => {
             .add(AnimationTiming.of({duration: 0.5}), 'b', 0.5)
             .build();
         const [group] = trackOf(SequenceTiming.builder().add(s, 's').build(), {s: {repeatCount: 1}}, {'s>a': line, 's>b': line});
-        expect((group as TrackGroup).entries.map(({name, timingFunction}) => ({name, holdsAfter: timingFunction.extension.holdsAfter}))).toEqual([
+        expect((group as TrackGroup).entries.map(entry => ({name: entry.name, holdsAfter: iteratedTimingFunctionOf(entry).holdsAfter}))).toEqual([
             {name: 's>a', holdsAfter: true},
             {name: 's>b', holdsAfter: false}
         ]);
@@ -941,12 +946,12 @@ describe("TracksResolver", () => {
     });
 });
 
-describe("NativeEffectsResolver holds", () => {
+describe("createNativeEffects holds", () => {
     const itemOf = (name: string, start: Seconds, holdsBefore: boolean): TrackItem => ({
-        type: 'item', name, start, duration: 1, timingFunction: new TimingFunction(linear, new NonRepeatingExtension({holdsBefore, holdsAfter: true})),
-        stops: [{offset: 0, value: 0}, {offset: 1, value: 1}]
+        type: 'item', name, start, duration: 1, timingFunction: new IteratedTimingFunction(linear, {repeatCount: 0, repeatDelay: 0}, {holdsBefore, holdsAfter: true}),
+        showsFrom: start, showsUntil: start + 1, stops: [{offset: 0, value: 0}, {offset: 1, value: 1}]
     });
-    const resolve = (track: Track) => NativeEffectsResolver.resolve(new Map([[element, {x: track}]]) satisfies Tracks);
+    const resolve = (track: Track) => createNativeEffects(new Map([[element, {x: track}]]) satisfies Tracks);
 
     it("holds every run before that starts with the first", () => {
         expect(resolve([itemOf('a', 0, true), itemOf('b', 0, true)]).get(element)!.x!.map(({fill}) => fill)).toEqual(['both', 'both']);
@@ -957,32 +962,32 @@ describe("NativeEffectsResolver holds", () => {
     });
 
     it("throws for an entry of a repeating sequence that holds before", () => {
-        const timingFunction = new TimingFunction(linear, new RepeatingExtension({repeatCount: 1, repeatDelay: 0}, {holdsBefore: true, holdsAfter: true}));
-        const group: TrackGroup = {type: 'group', name: 's', start: 0, duration: 1, timingFunction, entries: [itemOf('a', 0, true)]};
+        const timingFunction = new IteratedTimingFunction(linear, {repeatCount: 1, repeatDelay: 0}, {holdsBefore: true, holdsAfter: true});
+        const group: TrackGroup = {type: 'group', name: 's', start: 0, duration: 1, timingFunction, showsFrom: 0, showsUntil: 2, entries: [itemOf('a', 0, true)]};
         expect(() => resolve([group])).toThrow("Hold none of a repeating sequence's entries before.");
     });
 });
 
-describe("dropCoveredEntries and resolveHolds", () => {
+describe("dropCoveredEntries and assignHolds", () => {
     const builderOf = (name: string, start: Seconds, duration: Seconds) =>
         TrackItemBuilder.of(name, {start, duration, easing: linear, repetition: {repeatCount: 0, repeatDelay: 0}}, TweenStops.of('x', {0: 0, 1: 1}));
 
     it("holds a run after it ends when the one under its end never shows", () => {
         const showing = dropCoveredEntries([builderOf('e', 1, 2), builderOf('b', 0, 2), builderOf('c', 0.5, 2.5)]);
-        resolveHolds(showing);
-        expect(showing.map(builder => builder.build()).map(({name, timingFunction}) => ({name, holdsAfter: timingFunction.extension.holdsAfter}))).toEqual([
+        assignHolds(showing);
+        expect(showing.map(builder => builder.build()).map(entry => ({name: entry.name, holdsAfter: iteratedTimingFunctionOf(entry).holdsAfter}))).toEqual([
             {name: 'b', holdsAfter: true},
             {name: 'c', holdsAfter: true}
         ]);
     });
 });
 
-describe("NativeEffectsResolver values passed through", () => {
+describe("createNativeEffects values passed through", () => {
     // Every property is 'none' now; colours have no numbers.
     beforeEach(() => currentValue = 'none');
     afterEach(() => currentValue = '0.25');
     const textsOf = (effect: NativeEffect) => effect.keyframes.map(({value}) => value);
-    const resolvedWith = (timing: AnimationTiming, values: AnimationValues) => animationTracksOf(timing, values, [element]).get(element)!;
+    const resolvedWith = (timing: AnimationTiming, values: AnimationValues) => animationEffectsOf(timing, values, [element]).get(element)!;
 
     it("passes values through as text when the easing is split at the stops", () => {
         const [effect] = resolvedWith(AnimationTiming.of({duration: 1, easing: 'easeOut'}), {color: {0: 'red', 0.5: 'white', 1: 'blue'}}).color!;
@@ -998,7 +1003,7 @@ describe("NativeEffectsResolver values passed through", () => {
         const timing = AnimationTiming.of({duration: 1, easing: 'easeOut'}, {repeat: 1, repeatDelay: 0.5, repeatMode: 'reverse'});
         const [effect] = resolvedWith(timing, {color: {0: 'red', 1: 'blue'}}).color!;
         expect(textsOf(effect!)).toEqual(['red', 'blue', 'blue', 'red']);
-        expect(effect!.keyframes[2]!.easing).toEqual({type: 'cubic-bezier', definition: [1 - 0.58, 0, 1, 1]});
+        expect(effect!.keyframes[2]!.easing).toEqual({type: 'cubic-bezier', params: [1 - 0.58, 0, 1, 1]});
     });
 
     it("passes values through an overshooting Bézier between two stops in a repeat", () => {
@@ -1017,7 +1022,7 @@ describe("NativeEffectsResolver values passed through", () => {
             .add(AnimationTiming.of({duration: 1}), 'a')
             .add(AnimationTiming.of({duration: 1}), 'b', '+0.5')
             .build();
-        const [, b] = sequenceTracksOf(sequence, {a: {color: {0: 'red', 1: 'blue'}}, b: {color: {1: 'green'}}}).get(element)!.color!;
+        const [, b] = sequenceEffectsOf(sequence, {a: {color: {0: 'red', 1: 'blue'}}, b: {color: {1: 'green'}}}).get(element)!.color!;
         expect(textsOf(b!)).toEqual(['blue', 'green']);
     });
 
@@ -1030,7 +1035,7 @@ describe("NativeEffectsResolver values passed through", () => {
 
 describe("cssEasingOf", () => {
     it("writes each native easing as CSS", () => {
-        expect(cssEasingOf({type: 'steps', definition: [4, 'jumpStart']})).toBe('steps(4, jump-start)');
+        expect(cssEasingOf({type: 'steps', params: [4, 'jumpStart']})).toBe('steps(4, jump-start)');
         expect(cssEasingOf({type: 'linear-points', points: [{input: 0, output: 0}, {input: 0.5, output: 0}, {input: 0.5, output: 1}, {input: 1, output: 1}]}))
             .toBe('linear(0 0%, 0 50%, 1 50%, 1 100%)');
     });

@@ -8,7 +8,7 @@ export interface Naming {
     entryPathOf(parentPath: EntryPath | undefined, name: string): EntryPath;
     /** An animation on its own has no path, and its track items no name. */
     trackItemNameOf(path: EntryPath | undefined): string | undefined;
-    /** A track group, of a sequence that repeats or has an easing, from the names of the entries in it. */
+    /** A track group, of a sequence that repeats or has an easing, from the names of the entries in it: a group with one named entry takes that entry's name. */
     trackGroupNameOf(names: readonly string[]): string;
     /** A native animation's id, from its track entry's name and its property. */
     animationIdOf(trackEntryName: string | undefined, property: string): string;

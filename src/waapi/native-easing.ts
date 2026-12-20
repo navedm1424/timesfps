@@ -9,8 +9,8 @@ export interface LinearPoint {
 /** An easing WAAPI takes as it is. */
 export type NativeEasing =
     | { type: 'linear' }
-    | { type: 'cubic-bezier'; definition: CubicBezierEasingParams }
-    | { type: 'steps'; definition: StepsEasingParams }
+    | { type: 'cubic-bezier'; params: CubicBezierEasingParams }
+    | { type: 'steps'; params: StepsEasingParams }
     | { type: 'linear-points'; points: readonly LinearPoint[] };
 
 const cssStepPositions: { [Position in StepPosition]: string } = {
@@ -24,8 +24,8 @@ const cssStepPositions: { [Position in StepPosition]: string } = {
 export function nativeEasingOf(easing: Easing): NativeEasing | undefined {
     if (!easing.isWhole) return undefined;
     if (easing instanceof LinearEasing) return {type: 'linear'};
-    if (easing instanceof CubicBezierEasing) return {type: 'cubic-bezier', definition: easing.params};
-    if (easing instanceof StepsEasing) return {type: 'steps', definition: easing.params};
+    if (easing instanceof CubicBezierEasing) return {type: 'cubic-bezier', params: easing.params};
+    if (easing instanceof StepsEasing) return {type: 'steps', params: easing.params};
     return undefined;
 }
 
@@ -34,9 +34,9 @@ export function cssEasingOf(easing: NativeEasing): string {
         case 'linear':
             return 'linear';
         case 'cubic-bezier':
-            return `cubic-bezier(${easing.definition.join(', ')})`;
+            return `cubic-bezier(${easing.params.join(', ')})`;
         case 'steps': {
-            const [count, position = 'jumpEnd'] = easing.definition;
+            const [count, position = 'jumpEnd'] = easing.params;
             return `steps(${count}, ${cssStepPositions[position]})`;
         }
         case 'linear-points':

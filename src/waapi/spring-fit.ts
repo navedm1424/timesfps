@@ -1,15 +1,17 @@
-import type {Offset, Seconds} from "../types.ts";
-import {lerp, peakOf, rootsAcross} from "../utils/math.ts";
 import {PRECISION} from "../constants.ts";
 import {CubicBezierEasing, type SpringEasing} from "../easing.ts";
+import type {Offset, Seconds} from "../types.ts";
+import {lerp, peakOf, rootsAcross} from "../utils/math.ts";
 
-/** Keyed by the offset at which the spring is broken; `easing` leads from the previous point. */
-export type Spline = {
-    [offset: number]: {
-        progress: Offset;
-        easing?: CubicBezierEasing;
-    };
-};
+/** A point of the spring's easing at which its spline is broken, with its offset there; `easing` leads from the knot before it. */
+export interface SplineKnot {
+    point: number;
+    offset: Offset;
+    easing?: CubicBezierEasing;
+}
+
+/** Its knots in order, from point 0 to point 1. */
+export type Spline = readonly SplineKnot[];
 
 const maxSplitDepth = 12;
 const gapSamples = 32;
@@ -18,7 +20,7 @@ const handleScanSteps = 256;
 /** A moment on the spring that a fitted segment starts or ends at; its two slopes differ only where the closing gap starts closing. */
 interface SpringKnot {
     time: Seconds;
-    progress: Offset;
+    offset: Offset;
     slopeBefore: number;
     slopeAfter: number;
     acceleration: number;
@@ -46,46 +48,50 @@ interface CurvatureCondition {
  * It starts with a segment between each pair of neighbors among the ends, the turning times and the inflection times.
  */
 export class SpringSplineFitter {
-    private readonly spline: Spline = {0: {progress: 0}};
+    readonly #easing: SpringEasing;
+    /** Its knots so far, in order: each stretch is fitted after the ones before it. */
+    readonly #spline: SplineKnot[] = [{point: 0, offset: 0}];
 
-    private constructor(private readonly easing: SpringEasing) {}
+    private constructor(easing: SpringEasing) {
+        this.#easing = easing;
+    }
 
     static fit(easing: SpringEasing): Spline {
         const fitter = new SpringSplineFitter(easing);
         const {turningTimes, inflectionTimes, duration} = easing;
         const innerTimes = [...turningTimes, ...inflectionTimes].sort((first, second) => first - second);
         const knots = [
-            {...fitter.knotAt(0), progress: 0},
-            ...innerTimes.map(time => fitter.knotAt(time)),
-            {...fitter.knotAt(duration), progress: 1}
+            {...fitter.#knotAt(0), offset: 0},
+            ...innerTimes.map(time => fitter.#knotAt(time)),
+            {...fitter.#knotAt(duration), offset: 1}
         ];
-        knots.slice(1).forEach((knot, index) => fitter.fitStretch(knots[index]!, knot, 0));
-        return fitter.spline;
+        knots.slice(1).forEach((knot, index) => fitter.#fitStretch(knots[index]!, knot, 0));
+        return fitter.#spline;
     }
 
     /**
      * Halves the stretch until its closest curvature-matching easing follows the spring within `PRECISION`.
      * At the depth limit, a stretch without one takes the easing whose handles are each a third of its span.
      */
-    private fitStretch(from: SpringKnot, to: SpringKnot, depth: number): void {
-        const closest = this.closestMatchingEasing(from, to);
+    #fitStretch(from: SpringKnot, to: SpringKnot, depth: number): void {
+        const closest = this.#closestMatchingEasing(from, to);
         const followsSpring = closest !== undefined && closest.gap <= PRECISION;
         if (!followsSpring && depth < maxSplitDepth) {
-            const middle = this.knotAt((from.time + to.time) / 2);
-            this.fitStretch(from, middle, depth + 1);
-            this.fitStretch(middle, to, depth + 1);
+            const middle = this.#knotAt((from.time + to.time) / 2);
+            this.#fitStretch(from, middle, depth + 1);
+            this.#fitStretch(middle, to, depth + 1);
             return;
         }
         const third = (to.time - from.time) / 3;
-        const easing = closest?.easing ?? SpringSplineFitter.easingBetween(from, to, [third, third]);
-        this.spline[to.time / this.easing.duration] = {progress: to.progress, easing};
+        const easing = closest?.easing ?? SpringSplineFitter.#easingBetween(from, to, [third, third]);
+        this.#spline.push({point: to.time / this.#easing.duration, offset: to.offset, easing});
     }
 
     /** Of the easings that match the spring's curvature at both ends of the stretch, the one closest to the spring. */
-    private closestMatchingEasing(from: SpringKnot, to: SpringKnot): MeasuredEasing | undefined {
-        const candidates = SpringSplineFitter.curvatureMatchingHandles(from, to).map((handles): MeasuredEasing => {
-            const easing = SpringSplineFitter.easingBetween(from, to, handles);
-            return {easing, gap: this.largestGapBetween(from, to, easing)};
+    #closestMatchingEasing(from: SpringKnot, to: SpringKnot): MeasuredEasing | undefined {
+        const candidates = SpringSplineFitter.#curvatureMatchingHandles(from, to).map((handles): MeasuredEasing => {
+            const easing = SpringSplineFitter.#easingBetween(from, to, handles);
+            return {easing, gap: this.#calcLargestGap(from, to, easing)};
         });
         return candidates.sort((first, second) => first.gap - second.gap)[0];
     }
@@ -95,34 +101,34 @@ export class SpringSplineFitter {
      * With `a` the acceleration, `s` the slope and `Δt`, `Δp` the stretch's span and rise, the handles `h₀`, `h₁` must meet
      * `(3/2)·a₀·h₀² = Δp − s₀·Δt − (s₁ − s₀)·h₁` and `(3/2)·a₁·h₁² = s₁·Δt − Δp − (s₁ − s₀)·h₀`.
      */
-    private static curvatureMatchingHandles(from: SpringKnot, to: SpringKnot): Handles[] {
+    static #curvatureMatchingHandles(from: SpringKnot, to: SpringKnot): Handles[] {
         const span = to.time - from.time;
-        const rise = to.progress - from.progress;
+        const rise = to.offset - from.offset;
         const slopeChange = to.slopeBefore - from.slopeAfter;
         const fromCondition = {acceleration: from.acceleration, otherAboveTangent: rise - from.slopeAfter * span};
         const toCondition = {acceleration: to.acceleration, otherAboveTangent: to.slopeBefore * span - rise};
 
         // Deriving the handle of the end that curves more keeps it from dividing by an acceleration near 0.
         const handlePairs = Math.abs(from.acceleration) >= Math.abs(to.acceleration)
-            ? SpringSplineFitter.matchingHandlePairs(toCondition, fromCondition, slopeChange, span).map(([toHandle, fromHandle]): Handles => [fromHandle, toHandle])
-            : SpringSplineFitter.matchingHandlePairs(fromCondition, toCondition, slopeChange, span);
+            ? SpringSplineFitter.#matchingHandlePairs(toCondition, fromCondition, slopeChange, span).map(([toHandle, fromHandle]): Handles => [fromHandle, toHandle])
+            : SpringSplineFitter.#matchingHandlePairs(fromCondition, toCondition, slopeChange, span);
         return handlePairs.filter(handles => handles.every(handle => handle > 0 && handle <= span));
     }
 
     /** The handles that meet both conditions: the derived end's handle follows from the scanned one, which is scanned across the span for where its own condition holds. */
-    private static matchingHandlePairs(scanned: CurvatureCondition, derived: CurvatureCondition, slopeChange: number, span: Seconds): [scanned: Seconds, derived: Seconds][] {
+    static #matchingHandlePairs(scanned: CurvatureCondition, derived: CurvatureCondition, slopeChange: number, span: Seconds): [scanned: Seconds, derived: Seconds][] {
         // NaN where the derived handle would have to be the square root of a negative number: there's no such handle.
-        const derivedHandleFor = (scannedHandle: Seconds) => Math.sqrt((derived.otherAboveTangent - slopeChange * scannedHandle) / (1.5 * derived.acceleration));
-        const mismatchFor = (scannedHandle: Seconds) =>
-            1.5 * scanned.acceleration * scannedHandle ** 2 - scanned.otherAboveTangent + slopeChange * derivedHandleFor(scannedHandle);
+        const calcDerivedHandle = (scannedHandle: Seconds) => Math.sqrt((derived.otherAboveTangent - slopeChange * scannedHandle) / (1.5 * derived.acceleration));
+        const calcMismatch = (scannedHandle: Seconds) =>
+            1.5 * scanned.acceleration * scannedHandle ** 2 - scanned.otherAboveTangent + slopeChange * calcDerivedHandle(scannedHandle);
         const scannedHandles = Array.from({length: handleScanSteps + 1}, (_, step) => span * step / handleScanSteps);
-        return rootsAcross(mismatchFor, scannedHandles).map(scannedHandle => [scannedHandle, derivedHandleFor(scannedHandle)]);
+        return rootsAcross(calcMismatch, scannedHandles).map(scannedHandle => [scannedHandle, calcDerivedHandle(scannedHandle)]);
     }
 
     /** The easing from one knot to the next, in that stretch's own 0–1 units, along the spring's slope at both ends. */
-    private static easingBetween(from: SpringKnot, to: SpringKnot, [fromHandle, toHandle]: Handles): CubicBezierEasing {
+    static #easingBetween(from: SpringKnot, to: SpringKnot, [fromHandle, toHandle]: Handles): CubicBezierEasing {
         const span = to.time - from.time;
-        const rise = to.progress - from.progress;
+        const rise = to.offset - from.offset;
         return CubicBezierEasing.of(
             fromHandle / span,
             from.slopeAfter * fromHandle / rise,
@@ -132,12 +138,12 @@ export class SpringSplineFitter {
     }
 
     /** The largest gap between the easing, laid over the stretch, and the spring: each peak among the samples, searched around for its height. */
-    private largestGapBetween(from: SpringKnot, to: SpringKnot, easing: CubicBezierEasing): Offset {
+    #calcLargestGap(from: SpringKnot, to: SpringKnot, easing: CubicBezierEasing): Offset {
         const {curve} = easing;
         const gapAt = (parameter: number) => {
             const time = lerp(from.time, to.time, curve.coordinateAt('x', parameter));
-            const progress = lerp(from.progress, to.progress, curve.coordinateAt('y', parameter));
-            return Math.abs(progress - this.easing.progressAtTime(time));
+            const offset = lerp(from.offset, to.offset, curve.coordinateAt('y', parameter));
+            return Math.abs(offset - this.#easing.progressAtTime(time));
         };
         const gaps = Array.from({length: gapSamples + 1}, (_, sample) => gapAt(sample / gapSamples));
         let largestGap = 0;
@@ -149,11 +155,11 @@ export class SpringSplineFitter {
         return largestGap;
     }
 
-    private knotAt(time: Seconds): SpringKnot {
-        const {easing} = this;
+    #knotAt(time: Seconds): SpringKnot {
+        const easing = this.#easing;
         return {
             time,
-            progress: easing.progressAtTime(time),
+            offset: easing.progressAtTime(time),
             slopeBefore: easing.slopeAtTime(time),
             slopeAfter: easing.slopeAfterTime(time),
             acceleration: easing.accelerationAtTime(time)

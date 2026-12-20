@@ -40,10 +40,10 @@ export function checkEasingSpecifier(easing: EasingSpecifier, label: string): vo
             throw new TypeError(`${label} is "${easing}", which isn't one of ${Object.keys(easingPresets).map(preset => `"${preset}"`).join(', ')}.`);
         return;
     }
-    if (!Array.isArray(easing))
-        throw new TypeError(`${label} must be a preset, cubic Bézier params or steps params.`);
-    if (easing.length === 4) return CubicBezierEasing.check(easing as CubicBezierEasingParams, label);
-    if (easing.length === 1 || easing.length === 2) return StepsEasing.check(easing as StepsEasingParams, label);
+    if (Array.isArray(easing)) {
+        if (easing.length === 4) return CubicBezierEasing.check(easing as CubicBezierEasingParams, label);
+        if (easing.length === 1 || easing.length === 2) return StepsEasing.check(easing as StepsEasingParams, label);
+    }
     throw new TypeError(`${label} must be a preset, cubic Bézier params or steps params.`);
 }
 

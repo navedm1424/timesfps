@@ -4,7 +4,7 @@ import {type Easing, SpringEasing} from "./easing.ts";
 import {checkEasingSpecifier, type EasingSpecifier, resolveEasing} from "./easing-specifier.ts";
 import type {Offset, Seconds} from "./types.ts";
 import {LeastRecentlyUsedCache} from "./utils/collections.ts";
-import {checkNumber, checkPositive, requireNumber, requireProperty} from "./utils/validation.ts";
+import {checkNumber, checkPositive, requireNumber} from "./utils/validation.ts";
 
 type ElementOf<A extends readonly string[]> = A extends readonly (infer ArrayElement)[] ? ArrayElement : never;
 
@@ -29,21 +29,21 @@ export interface EasedTransitionOptions extends OtherKeysExcluded<"eased"> {
 }
 
 interface SharedSpringOptions {
-    /** Normalized change per second */
+    /** The starting speed, in offset per second. */
     velocity?: number;
 }
 
 /** Shaped by `bounce` and stretched so it comes to rest at the end of `duration`. */
 export interface DurationSpringTransitionOptions extends SharedSpringOptions, OtherKeysExcluded<"durationSpring"> {
     duration: Seconds;
-    /** 0 = no overshoot */
+    /** How much it overshoots: none at 0, more towards 1, and creeping in more slowly below 0. */
     bounce: number;
 }
 
 /** Shaped by `bounce`, with `visualDuration` setting how fast it swings; it runs on past it until it comes to rest. */
 export interface VisualSpringTransitionOptions extends SharedSpringOptions, OtherKeysExcluded<"visualSpring"> {
     visualDuration: Seconds;
-    /** 0 = no overshoot */
+    /** How much it overshoots: none at 0, more towards 1, and creeping in more slowly below 0. */
     bounce: number;
 }
 
@@ -66,9 +66,9 @@ export type TransitionOptions = EasedTransitionOptions | SpringTransitionOptions
 
 const transitionKeyEntries = Object.entries(groupedTransitionKeys);
 const transitionKeySetByKind = Object.fromEntries(
-    transitionKeyEntries.map(([k, v]) => [k, new Set(v)])
-) as { [K in TransitionKind]: Set<string>; };
-const transitionKeySet = new Set<string>(transitionKeyEntries.flatMap(([, k]) => k));
+    transitionKeyEntries.map(([kind, keys]) => [kind, new Set(keys)])
+) as { [Kind in TransitionKind]: Set<string>; };
+const transitionKeySet = new Set<string>(transitionKeyEntries.flatMap(([, keys]) => keys));
 
 /** The keys a transition can have, which never overlap a timing's options. */
 export function isTransitionKey(key: string): boolean {
@@ -90,8 +90,10 @@ export function checkTransitionOptions(transition: TransitionOptions, label: str
     const strayKey = Object.keys(transition).find(key =>
         isTransitionKey(key) && !kindKeys.has(key) && transition[key as TransitionKey] !== undefined
     );
-    if (strayKey !== undefined)
-        throw new TypeError(`${label} has "${strayKey}", which a transition with ${[...kindKeys].map(key => `"${key}"`).join(', ')} doesn't take.`);
+    if (strayKey !== undefined) {
+        const springHint = kind === 'eased' && transitionKeySetByKind.durationSpring.has(strayKey) ? ' For a spring, give it a "bounce".' : '';
+        throw new TypeError(`${label} has "${strayKey}", which a transition with ${[...kindKeys].map(key => `"${key}"`).join(', ')} doesn't take.${springHint}`);
+    }
 
     checkNumber(transition.velocity, `${label}'s velocity`);
     switch (kind) {
@@ -113,20 +115,22 @@ export function checkTransitionOptions(transition: TransitionOptions, label: str
             return;
         }
         case 'visualSpring':
-            requireProperty(transition, 'bounce', `${label}'s bounce`);
-            checkBounce(transition.bounce, label);
+            requireNumber(transition.visualDuration, `${label}'s visual duration`);
+            requireNumber(transition.bounce, `${label}'s bounce`);
             checkPositive(transition.visualDuration, `${label}'s visual duration`);
+            checkBounce(transition.bounce, label);
             return;
         case 'durationSpring':
-            checkBounce(transition.bounce, label);
             requireNumber(transition.duration, `${label}'s duration`);
+            requireNumber(transition.bounce, `${label}'s bounce`);
             checkPositive(transition.duration, `${label}'s duration`);
+            checkBounce(transition.bounce, label);
             return;
     }
 }
 
-function checkBounce(bounce: number | undefined, label: string): void {
-    if (!(bounce! > -1 && bounce! < 1))
+function checkBounce(bounce: number, label: string): void {
+    if (!(bounce > -1 && bounce < 1))
         throw new RangeError(`${label}'s bounce must be between -1 and 1, not ${bounce}.`);
 }
 

@@ -1,13 +1,18 @@
-import {checkNumber} from "../utils/validation.ts";
 import type {CSSValue} from "../dom/mapping.ts";
+import {getOrInsertComputed} from "../utils/collections.ts";
+import {checkNumber} from "../utils/validation.ts";
 
 /** An element's current values. */
 export class CurrentValueProvider {
-    constructor(private readonly element: Element) {}
+    readonly #element: Element;
+
+    constructor(element: Element) {
+        this.#element = element;
+    }
 
     /** The property's computed value on the element as it is now. */
     get(property: string): string {
-        return getComputedStyle(this.element).getPropertyValue(cssPropertyNameOf(property)).trim();
+        return getComputedStyle(this.#element).getPropertyValue(cssPropertyNameOf(property)).trim();
     }
 }
 
@@ -63,8 +68,7 @@ export function alignedNumbersOf(element: Element, property: string, texts: read
 }
 
 const numbersAdvice = "Use values in one unit, or expressions that come to one. "
-    + "To have values passed through as they are, use only native easings (cubic Bézier, steps or linear), "
-    + "and give no values between 0 and 1 to an animation whose repeats are played as keyframes: one with a repeat delay or in mirror mode.";
+    + "To have values passed through as they are, use an easing other than a spring, and give an overshooting cubic Bézier values only at 0 and 1.";
 
 interface Numeric {
     value: number;
@@ -108,16 +112,18 @@ const valueKinds: readonly ValueKind[] = [
  * Values resolve through a registered custom property of the same syntax, a probe: animations and transitions don't touch it, and its computed value is absolute.
  */
 class PropertyValueType {
-    private static readonly byCSSName = new Map<string, PropertyValueType>();
-    private static readonly probesBySyntax = new Map<string, readonly [string, string]>();
+    static readonly #byCSSName = new Map<string, PropertyValueType>();
+    static readonly #probesBySyntax = new Map<string, readonly [string, string]>();
 
     /** The unit a bare number takes: none when the property takes numbers, then px, then deg. */
     readonly defaultUnit: string | undefined;
-    private readonly syntax: string;
+    readonly #syntax: string;
     /** The values the two probes start from, which differ, so a value the syntax rejects shows as both. */
-    private readonly initialValues: readonly [string, string];
+    readonly #initialValues: readonly [string, string];
+    readonly #cssName: string;
 
-    private constructor(private readonly cssName: string) {
+    private constructor(cssName: string) {
+        this.#cssName = cssName;
         const kinds = valueKinds.filter(({unit}) => CSS.supports(cssName, `1${unit}`));
         if (kinds.length === 0)
             throw new TypeError(`"${cssName}" takes no number, length, percentage, angle or time.`);
@@ -125,42 +131,40 @@ class PropertyValueType {
         const accepts = (unit: string) => kinds.some(kind => kind.unit === unit);
         this.defaultUnit = ['', 'px', 'deg'].find(accepts);
         const syntaxes = kinds.map(({syntax}) => syntax);
-        this.syntax = (accepts('px') && accepts('%')
+        this.#syntax = (accepts('px') && accepts('%')
             ? syntaxes.filter(syntax => syntax !== '<percentage>').map(syntax => syntax === '<length>' ? '<length-percentage>' : syntax)
             : syntaxes
         ).join(' | ');
-        this.initialValues = [`0${kinds[0]!.unit}`, `1${kinds[0]!.unit}`];
+        this.#initialValues = [`0${kinds[0]!.unit}`, `1${kinds[0]!.unit}`];
     }
 
     static of(cssName: string): PropertyValueType {
-        let type = PropertyValueType.byCSSName.get(cssName);
-        if (!type) PropertyValueType.byCSSName.set(cssName, type = new PropertyValueType(cssName));
-        return type;
+        return getOrInsertComputed(PropertyValueType.#byCSSName, cssName, () => new PropertyValueType(cssName));
     }
 
     /** The value's computed form on the element. */
     resolve(element: Element, text: string): string {
-        const [probe, otherProbe] = this.probes();
+        const [probe, otherProbe] = this.#probes();
         const resolved = computedValueOf(element, probe, text);
-        if (resolved === this.initialValues[0] && computedValueOf(element, otherProbe, text) === this.initialValues[1])
-            throw new TypeError(`"${text}" doesn't resolve to a single number with a unit for "${this.cssName}".`);
+        if (resolved === this.#initialValues[0] && computedValueOf(element, otherProbe, text) === this.#initialValues[1])
+            throw new TypeError(`"${text}" doesn't resolve to a single number with a unit for "${this.#cssName}".`);
         return resolved;
     }
 
-    private probes(): readonly [string, string] {
-        let probes = PropertyValueType.probesBySyntax.get(this.syntax);
+    #probes(): readonly [string, string] {
+        let probes = PropertyValueType.#probesBySyntax.get(this.#syntax);
         if (probes) return probes;
 
-        const id = PropertyValueType.probesBySyntax.size;
+        const id = PropertyValueType.#probesBySyntax.size;
         probes = [`--timesfps-probe-${id}-a`, `--timesfps-probe-${id}-b`];
         probes.forEach((name, index) => {
             try {
-                CSS.registerProperty({name, syntax: this.syntax, inherits: false, initialValue: this.initialValues[index]!});
+                CSS.registerProperty({name, syntax: this.#syntax, inherits: false, initialValue: this.#initialValues[index]!});
             } catch (error) {
                 if (!(error instanceof DOMException && error.name === 'InvalidModificationError')) throw error;
             }
         });
-        PropertyValueType.probesBySyntax.set(this.syntax, probes);
+        PropertyValueType.#probesBySyntax.set(this.#syntax, probes);
         return probes;
     }
 }

@@ -1,3 +1,4 @@
+import {ROUNDING_TOLERANCE} from "./constants.ts";
 import {CubicBezier} from "./cubic-bezier.ts";
 import type {DampedSpring} from "./damped-spring.ts";
 import type {Seconds} from "./types.ts";
@@ -7,9 +8,6 @@ import {checkNumber} from "./utils/validation.ts";
 export type CubicBezierEasingParams = readonly [x1: number, y1: number, x2: number, y2: number];
 export type StepPosition = 'jumpStart' | 'jumpEnd' | 'jumpNone' | 'jumpBoth';
 export type StepsEasingParams = readonly [count: number, position?: StepPosition];
-
-/** How far outside the window an offset found by solving may land and still count as inside it. */
-const offsetTolerance = 1e-9;
 
 /**
  * A function of its input, 0–1, over a window of that input, which runs backwards when its end comes before its start.
@@ -47,14 +45,14 @@ export abstract class Easing {
 
     /** The points inside the window at which the value turns back, in order. */
     turningPoints(): number[] {
-        return this.offsetsOf(this.turningInputs()).filter(offset => offset > offsetTolerance && offset < 1 - offsetTolerance);
+        return this.pointsOf(this.turningInputs()).filter(point => point > ROUNDING_TOLERANCE && point < 1 - ROUNDING_TOLERANCE);
     }
 
     /** The points in the window at which the value reaches `value`, in order. */
     inversesAt(value: number): number[] {
-        return this.offsetsOf(this.inputsAt(value))
-            .filter(offset => offset >= -offsetTolerance && offset <= 1 + offsetTolerance)
-            .map(offset => clamp(offset, 0, 1));
+        return this.pointsOf(this.inputsAt(value))
+            .filter(point => point >= -ROUNDING_TOLERANCE && point <= 1 + ROUNDING_TOLERANCE)
+            .map(point => clamp(point, 0, 1));
     }
 
     /** A new easing of the part of the window between the two points, which runs backwards when `end` comes first. */
@@ -67,7 +65,8 @@ export abstract class Easing {
         return this.withWindow(this.windowEnd, this.windowStart) as this;
     }
 
-    protected offsetsOf(inputs: readonly number[]): number[] {
+    /** The inputs as points of the window, in order. */
+    protected pointsOf(inputs: readonly number[]): number[] {
         return inputs.map(input => invLerp(this.windowStart, this.windowEnd, input)).sort((first, second) => first - second);
     }
 }
@@ -158,37 +157,37 @@ export class StepsEasing extends Easing {
     }
 
     /** How many times the output jumps over the whole easing, counting the jumps at its ends. */
-    private get jumpCount(): number {
+    get #jumpCount(): number {
         const [count, position = 'jumpEnd'] = this.params;
         return {jumpStart: count, jumpEnd: count, jumpNone: count - 1, jumpBoth: count + 1}[position];
     }
 
     /** 1 when the output jumps as the input starts, 0 otherwise. */
-    private get startJump(): number {
+    get #startJump(): number {
         const [, position = 'jumpEnd'] = this.params;
         return position === 'jumpStart' || position === 'jumpBoth' ? 1 : 0;
     }
 
     protected valueAtInput(input: number): number {
         const [count] = this.params;
-        const step = Math.floor(input * count) + this.startJump;
-        return clamp(step, 0, this.jumpCount) / this.jumpCount;
+        const step = Math.floor(input * count) + this.#startJump;
+        return clamp(step, 0, this.#jumpCount) / this.#jumpCount;
     }
 
     /** The output just before the input, where a jump at the input hasn't happened yet. */
-    private progressBeforeInput(input: number): number {
+    #valueBeforeInput(input: number): number {
         const [count] = this.params;
-        const step = Math.ceil(input * count - offsetTolerance) - 1 + this.startJump;
-        return clamp(step, 0, this.jumpCount) / this.jumpCount;
+        const step = Math.ceil(input * count - ROUNDING_TOLERANCE) - 1 + this.#startJump;
+        return clamp(step, 0, this.#jumpCount) / this.#jumpCount;
     }
 
     /** The output is right-continuous, so the edge the window enters from may need the output before a jump there. */
     override get startValue(): number {
-        return this.windowStart <= this.windowEnd ? this.progressBeforeInput(this.windowStart) : this.valueAtInput(this.windowStart);
+        return this.windowStart <= this.windowEnd ? this.#valueBeforeInput(this.windowStart) : this.valueAtInput(this.windowStart);
     }
 
     override get endValue(): number {
-        return this.windowStart <= this.windowEnd ? this.valueAtInput(this.windowEnd) : this.progressBeforeInput(this.windowEnd);
+        return this.windowStart <= this.windowEnd ? this.valueAtInput(this.windowEnd) : this.#valueBeforeInput(this.windowEnd);
     }
 
     protected turningInputs(): number[] {
@@ -199,15 +198,15 @@ export class StepsEasing extends Easing {
     protected inputsAt(value: number): number[] {
         if (!(value <= 1)) return [];
         const [count] = this.params;
-        const step = Math.ceil(value * this.jumpCount - offsetTolerance) - this.startJump;
+        const step = Math.ceil(value * this.#jumpCount - ROUNDING_TOLERANCE) - this.#startJump;
         return [clamp(step, 0, count) / count];
     }
 
-    /** The offsets strictly inside the window at which the output jumps, in order. */
-    jumpOffsets(): number[] {
+    /** The points strictly inside the window at which the output jumps, in order. */
+    jumpPoints(): number[] {
         const [count] = this.params;
         const inputs = Array.from({length: count - 1}, (_, index) => (index + 1) / count);
-        return this.offsetsOf(inputs).filter(offset => offset > offsetTolerance && offset < 1 - offsetTolerance);
+        return this.pointsOf(inputs).filter(point => point > ROUNDING_TOLERANCE && point < 1 - ROUNDING_TOLERANCE);
     }
 
     protected withWindow(windowStart: number, windowEnd: number): StepsEasing {
@@ -219,40 +218,40 @@ export class StepsEasing extends Easing {
 export class SpringEasing extends Easing {
     /** The times at which the spring turns back, in order. */
     readonly turningTimes: readonly Seconds[];
-    private readonly closingStart: Seconds;
-    private readonly closingGap: number;
-    /** The progress per second the closing gap adds once it starts closing. */
-    private readonly closingSlope: number;
-    private cachedInflectionTimes?: readonly Seconds[];
+    readonly #closingStart: Seconds;
+    readonly #closingGap: number;
+    /** The offset per second the closing gap adds once it starts closing. */
+    readonly #closingSlope: number;
+    #cachedInflectionTimes?: readonly Seconds[];
 
     constructor(readonly spring: DampedSpring, readonly duration: Seconds, windowStart?: number, windowEnd?: number) {
         super(windowStart, windowEnd);
         this.turningTimes = spring.turningTimes(duration);
-        this.closingStart = this.turningTimes.at(-1) ?? 0;
-        this.closingGap = 1 - spring.positionAt(duration);
-        this.closingSlope = this.closingGap / (duration - this.closingStart);
+        this.#closingStart = this.turningTimes.at(-1) ?? 0;
+        this.#closingGap = 1 - spring.positionAt(duration);
+        this.#closingSlope = this.#closingGap / (duration - this.#closingStart);
     }
 
     /** The times at which the spring's acceleration changes sign, in order; the closing gap closes linearly, so they're the spring's own. Only fitting needs them, so they're found when first asked for. */
     get inflectionTimes(): readonly Seconds[] {
-        return this.cachedInflectionTimes ??= this.spring.inflectionTimes(this.duration);
+        return this.#cachedInflectionTimes ??= this.spring.inflectionTimes(this.duration);
     }
 
     progressAtTime(time: Seconds): number {
-        return this.spring.positionAt(time) + this.closingGap * Math.max(0, invLerp(this.closingStart, this.duration, time));
+        return this.spring.positionAt(time) + this.#closingGap * Math.max(0, invLerp(this.#closingStart, this.duration, time));
     }
 
-    /** The progress per second; where the slope jumps, as the closing gap starts closing, the slope just before. */
+    /** The offset per second; where the slope jumps, as the closing gap starts closing, the slope just before. */
     slopeAtTime(time: Seconds): number {
-        return this.spring.velocityAt(time) + (time > this.closingStart ? this.closingSlope : 0);
+        return this.spring.velocityAt(time) + (time > this.#closingStart ? this.#closingSlope : 0);
     }
 
-    /** The progress per second just after `time`: it differs from `slopeAtTime` only where the closing gap starts closing. */
+    /** The offset per second just after `time`: it differs from `slopeAtTime` only where the closing gap starts closing. */
     slopeAfterTime(time: Seconds): number {
-        return this.spring.velocityAt(time) + (time >= this.closingStart ? this.closingSlope : 0);
+        return this.spring.velocityAt(time) + (time >= this.#closingStart ? this.#closingSlope : 0);
     }
 
-    /** The progress per second per second; the closing gap closes linearly, so it adds none. */
+    /** The offset per second per second; the closing gap closes linearly, so it adds none. */
     accelerationAtTime(time: Seconds): number {
         return this.spring.accelerationAt(time);
     }
@@ -265,7 +264,7 @@ export class SpringEasing extends Easing {
         return this.turningTimes.map(time => time / this.duration);
     }
 
-    /** Searches each stretch between turning times, where the progress only rises or only falls. */
+    /** Searches each stretch between turning times, where the offset only rises or only falls. */
     protected inputsAt(value: number): number[] {
         const boundaries = [0, ...this.turningTimes, this.duration];
         return boundaries.slice(1).flatMap((high, index) => {

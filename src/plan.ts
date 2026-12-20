@@ -83,13 +83,20 @@ abstract class Planner {
 }
 
 class AnimationPlanner extends Planner {
+    readonly #stopsByProperty: { readonly [property: string]: TweenStops };
+    readonly #targets: readonly DelayedTarget[];
+    readonly #timing: AnimationTiming;
+
     private constructor(
-        private readonly stopsByProperty: { readonly [property: string]: TweenStops },
-        private readonly targets: readonly DelayedTarget[],
-        private readonly timing: AnimationTiming,
+        stopsByProperty: { readonly [property: string]: TweenStops },
+        targets: readonly DelayedTarget[],
+        timing: AnimationTiming,
         referenceDuration: Seconds
     ) {
         super(referenceDuration);
+        this.#stopsByProperty = stopsByProperty;
+        this.#targets = targets;
+        this.#timing = timing;
     }
 
     /** One without targets takes no time. */
@@ -98,35 +105,37 @@ class AnimationPlanner extends Planner {
         const count = elements.length;
 
         const {timing} = definition;
-        const {delay, duration, repeat} = timing;
+        const {delay, duration, repetition} = timing;
         const targets = elements.map((target, index): DelayedTarget => ({target, delay: typeof delay === 'function' ? delay(index, count) : delay}));
-        const referenceDuration = count ? Math.max(...targets.map(target => target.delay)) + calcReferenceDuration(duration, repeat) : 0;
+        const referenceDuration = count ? calcLatestDelay(targets) + calcReferenceDuration(duration, repetition) : 0;
 
         return new AnimationPlanner(definition.stopsByProperty, targets, timing, referenceDuration);
     }
 
     plan(sequenceStart: Seconds): AnimationPlan | undefined {
-        if (this.targets.length === 0) return undefined;
+        if (this.#targets.length === 0) return undefined;
         const start = sequenceStart + this.localStart;
         return {
             type: 'animation',
-            stopsByProperty: this.stopsByProperty,
-            easing: this.timing.easing,
-            targets: this.targets.map(({target, delay}) => ({target, start: start + delay})),
+            stopsByProperty: this.#stopsByProperty,
+            easing: this.#timing.easing,
+            targets: this.#targets.map(({target, delay}) => ({target, start: start + delay})),
             start,
-            duration: this.timing.duration,
-            repetition: this.timing.repeat
+            duration: this.#timing.duration,
+            repetition: this.#timing.repetition
         };
     }
 }
 
 /** A sequence lasts until the latest end among its entries, which is also its duration for positions. */
 class SequencePlanner extends Planner {
-    private constructor(
-        private readonly entries: ReadonlyMap<string, Planner>,
-        private readonly duration: Seconds
-    ) {
+    readonly #entries: ReadonlyMap<string, Planner>;
+    readonly #duration: Seconds;
+
+    private constructor(entries: ReadonlyMap<string, Planner>, duration: Seconds) {
         super(duration);
+        this.#entries = entries;
+        this.#duration = duration;
     }
 
     /** Makes a planner for each entry, and positions it once, among the entries before it. */
@@ -147,7 +156,7 @@ class SequencePlanner extends Planner {
     plan(sequenceStart: Seconds): SequencePlan | undefined {
         const start = sequenceStart + this.localStart;
         const entries = new Map<string, Plan>();
-        for (const [name, planner] of this.entries) {
+        for (const [name, planner] of this.#entries) {
             const entryPlan = planner.plan(start);
             if (entryPlan) entries.set(name, entryPlan);
         }
@@ -156,7 +165,7 @@ class SequencePlanner extends Planner {
             type: 'sequence',
             entries,
             start,
-            duration: this.duration,
+            duration: this.#duration,
             easing: linear,
             repetition: {repeatCount: 0, repeatDelay: 0}
         };
@@ -165,6 +174,13 @@ class SequencePlanner extends Planner {
 
 function entryPlannerOf(entry: SequenceDefinitionEntry, resolveTargets: TargetsResolver): Planner {
     return 'sequence' in entry ? SequencePlanner.of(entry.sequence, resolveTargets) : AnimationPlanner.of(entry.animation, resolveTargets);
+}
+
+/** The latest of the targets' delays; a loop rather than a spread, since a target can have any number of elements. */
+function calcLatestDelay(targets: readonly DelayedTarget[]): Seconds {
+    let latest = -Infinity;
+    for (const {delay} of targets) latest = Math.max(latest, delay);
+    return latest;
 }
 
 /** The iterations and their repeat delays; only the first iteration when it repeats forever. */

@@ -1,12 +1,9 @@
-import type {StaggerOrigin} from "./stagger.ts";
 import type {Seconds} from "./types.ts";
 import {checkNumber} from "./utils/validation.ts";
 
-/** The delay of each element, from its index among total; what delay takes, and what stagger() makes, which also keeps its origin. */
-export interface Stagger {
-    (index: number, total: number): Seconds;
-    readonly from?: StaggerOrigin;
-}
+/** The delay of each element, from its index among total: what `delay` takes besides a number, and what `stagger()` makes. */
+export type DelayFunction = (index: number, total: number) => Seconds;
+
 export type RepeatMode = 'loop' | 'reverse' | 'mirror';
 
 export interface RepeatOptions {
@@ -17,7 +14,7 @@ export interface RepeatOptions {
 
 /** The options of a timing: a delay before the first play, and how it repeats. */
 export interface PlaybackOptions extends RepeatOptions {
-    delay?: Seconds | Stagger;
+    delay?: Seconds | DelayFunction;
 }
 
 /**
@@ -36,7 +33,7 @@ export interface RepeatDescriptor {
     /** How long it holds the value it ends on before each repeat. */
     repeatDelay: Seconds;
     /** Without it, every repeat starts over. */
-    oscillate?: Oscillation;
+    oscillation?: Oscillation;
 }
 
 const repeatModes: readonly RepeatMode[] = ['loop', 'reverse', 'mirror'];
@@ -47,8 +44,8 @@ export function checkPlaybackOptions(options: PlaybackOptions, label: string): v
     checkRepeatOptions(options, label);
 }
 
-/** A number delay must be finite; a stagger's delays are checked as it gives them (`checkedStaggerOf`). `label` names the timing in messages. */
-export function checkDelay(delay: Seconds | Stagger | undefined, label: string): void {
+/** A number delay must be finite; a delay function's delays are checked as it gives them (`checkedDelayFunctionOf`). `label` names the timing in messages. */
+export function checkDelay(delay: Seconds | DelayFunction | undefined, label: string): void {
     if (typeof delay === 'number') checkNumber(delay, `${label}'s delay`);
 }
 
@@ -71,25 +68,24 @@ export function clampedRepeats<Options extends RepeatOptions>(options: Options):
 }
 
 /** A negative delay becomes 0. */
-export function clampedDelay<Options extends { delay?: Seconds | Stagger }>(options: Options): Options {
+export function clampedDelay<Options extends { delay?: Seconds | DelayFunction }>(options: Options): Options {
     return typeof options.delay === 'number' ? {...options, delay: Math.max(0, options.delay)} : options;
 }
 
-/** Wraps a stagger so NaN and infinite delays throw, and negative ones become 0; it keeps the stagger's origin. */
-export function checkedStaggerOf(stagger: Stagger): Stagger {
-    const checked = (index: number, total: number) => Math.max(0, checkNumber(stagger(index, total), `The staggered delay of element ${index}`));
-    return stagger.from === undefined ? checked : Object.assign(checked, {from: stagger.from});
+/** Wraps a delay function so NaN and infinite delays throw, and negative ones become 0. */
+export function checkedDelayFunctionOf(delayFunction: DelayFunction): DelayFunction {
+    return (index, total) => Math.max(0, checkNumber(delayFunction(index, total), `The delay of element ${index}`));
 }
 
-/** The delay a timing keeps: 0 without one, a negative one 0, and a stagger checked by `checkedStaggerOf`. */
-export function resolveDelay(delay: Seconds | Stagger = 0): Seconds | Stagger {
-    return typeof delay === 'number' ? Math.max(0, delay) : checkedStaggerOf(delay);
+/** The delay a timing keeps: 0 without one, a negative one 0, and a delay function checked by `checkedDelayFunctionOf`. */
+export function resolveDelay(delay: Seconds | DelayFunction = 0): Seconds | DelayFunction {
+    return typeof delay === 'number' ? Math.max(0, delay) : checkedDelayFunctionOf(delay);
 }
 
 /** How a timing whose iterations last `duration` repeats, as its clamped `options` say; one without duration or repeats doesn't repeat at all. */
 export function repeatDescriptorOf(duration: Seconds, options: RepeatOptions): RepeatDescriptor {
     const {repeat = 0, repeatDelay = 0, repeatMode = 'loop'} = clampedRepeats(options);
     if (duration === 0 || repeat === 0) return {repeatCount: 0, repeatDelay: 0};
-    const oscillate: Oscillation | undefined = repeatMode === 'reverse' ? 'time' : repeatMode === 'mirror' ? 'values' : undefined;
-    return {repeatCount: repeat, repeatDelay, ...(oscillate && {oscillate})};
+    const oscillation: Oscillation | undefined = repeatMode === 'reverse' ? 'time' : repeatMode === 'mirror' ? 'values' : undefined;
+    return {repeatCount: repeat, repeatDelay, ...(oscillation && {oscillation})};
 }

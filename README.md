@@ -234,7 +234,7 @@ Springs come in three kinds. You pick one by the fields you give, and each works
 {stiffness: 260, damping: 22, mass: 1}
 ```
 
-- **`bounce`** is between -1 and 1. 0 doesn't overshoot, towards 1 it bounces more, and below 0 it creeps in more slowly. It's required.
+- **`bounce`** is between -1 and 1. 0 doesn't overshoot, towards 1 it bounces more, and below 0 it creeps in more slowly. A visual spring without it throws, and a `duration` without it is an eased transition, not a spring.
 - **`velocity`** is the starting speed, in offset per second: 1 covers the whole change in a second.
 - **`restDelta`** is how close to the target counts as at rest, between 0 and 1. Other springs use 0.001.
 - **Durations, stiffness, damping and mass** must be positive.
@@ -407,7 +407,7 @@ When entries animate the same property of the same element:
 - Entries whose ends only touch don't overlap.
 - An entry that repeats forever keeps running under the entries that start after it, and shows again each time one of them ends.
 - An entry that one over it covers from its start to its end never shows.
-- Only the entries that start first hold their start values before they start.
+- On each property of each element, only the topmost of the entries that start first holds its start values before it starts.
 - An entry holds its end values after it ends, unless an entry it shows over is still running at that moment. That one then shows again.
 
 <br/><br/>

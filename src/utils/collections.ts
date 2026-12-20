@@ -10,8 +10,15 @@ export function groupBy<Item, Key>(items: Iterable<Item>, keyOf: (item: Item) =>
     return groups;
 }
 
+/** Values by key that can be read and set: a `Map` or a `WeakMap`. */
+interface KeyedValues<Key, Value> {
+    has(key: Key): boolean;
+    get(key: Key): Value | undefined;
+    set(key: Key, value: Value): unknown;
+}
+
 /** The map's value for `key`, set to `createValue()` first when it has none. */
-export function getOrInsertComputed<Key, Value>(map: Map<Key, Value>, key: Key, createValue: () => NoInfer<Value>): Value {
+export function getOrInsertComputed<Key, Value>(map: KeyedValues<Key, Value>, key: Key, createValue: () => NoInfer<Value>): Value {
     if (!map.has(key)) map.set(key, createValue());
     return map.get(key)!;
 }
@@ -33,16 +40,19 @@ export function partitionPoint<Item>(items: readonly Item[], isPast: (item: Item
 
 /** A map that keeps at most `capacity` entries, forgetting the least recently used one to make room for a new one. */
 export class LeastRecentlyUsedCache<Key, Value> {
-    private readonly entries = new Map<Key, Value>();
+    readonly #entries = new Map<Key, Value>();
+    readonly #capacity: number;
 
-    constructor(private readonly capacity: number) {}
+    constructor(capacity: number) {
+        this.#capacity = capacity;
+    }
 
     /** The value for `key`, made by `createValue()` first when it has none; either way, it becomes the most recently used. */
     getOrInsertComputed(key: Key, createValue: () => Value): Value {
-        const value = this.entries.has(key) ? this.entries.get(key)! : createValue();
-        this.entries.delete(key);
-        this.entries.set(key, value);
-        if (this.entries.size > this.capacity) this.entries.delete(this.entries.keys().next().value!);
+        const value = this.#entries.has(key) ? this.#entries.get(key)! : createValue();
+        this.#entries.delete(key);
+        this.#entries.set(key, value);
+        if (this.#entries.size > this.#capacity) this.#entries.delete(this.#entries.keys().next().value!);
         return value;
     }
 }

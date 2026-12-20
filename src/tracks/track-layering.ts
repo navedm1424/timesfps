@@ -15,7 +15,7 @@ export function dropCoveredEntries(builders: readonly TrackEntryBuilder[]): Trac
  * - after it ends, one that ends with none under it running there;
  * - before it starts, the topmost of the ones that start first, when `firstHoldsBefore`.
  */
-export function resolveHolds(builders: readonly TrackEntryBuilder[], {firstHoldsBefore = true}: { firstHoldsBefore?: boolean } = {}): void {
+export function assignHolds(builders: readonly TrackEntryBuilder[], {firstHoldsBefore = true}: { firstHoldsBefore?: boolean } = {}): void {
     if (firstHoldsBefore && builders.length)
         builders.reduce((first, builder) => builder.start <= first.start ? builder : first).holdBefore();
     const under: TrackEntryBuilder[] = [];

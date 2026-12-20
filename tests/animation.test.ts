@@ -21,9 +21,9 @@ describe("AnimationTiming.of", () => {
 
     it("clamps negative delays and repeats to 0 and rounds fractional repeat counts down", () => {
         const clamped = AnimationTiming.of({duration: 1}, {delay: -1, repeat: -1.5, repeatDelay: -1});
-        expect({delay: clamped.delay, repeat: clamped.repeat}).toEqual({delay: 0, repeat: {repeatCount: 0, repeatDelay: 0}});
-        expect(AnimationTiming.of({duration: 1}, {repeat: 1, repeatDelay: -1}).repeat.repeatDelay).toBe(0);
-        expect(AnimationTiming.of({duration: 1}, {repeat: 2.7}).repeat.repeatCount).toBe(2);
+        expect({delay: clamped.delay, repeat: clamped.repetition}).toEqual({delay: 0, repeat: {repeatCount: 0, repeatDelay: 0}});
+        expect(AnimationTiming.of({duration: 1}, {repeat: 1, repeatDelay: -1}).repetition.repeatDelay).toBe(0);
+        expect(AnimationTiming.of({duration: 1}, {repeat: 2.7}).repetition.repeatCount).toBe(2);
     });
 
     it("rejects negative durations, and spring options no spring can come to rest with", () => {
@@ -62,7 +62,7 @@ describe("AnimationTiming.of with a descriptor", () => {
         expect(timing.duration).toBe(0.6);
         expect(timing.easing).toBe(resolveTransition({duration: 0.6, bounce: 0.2}).easing);
         expect(timing.delay).toBe(0.1);
-        expect(timing.repeat).toEqual({repeatCount: 2, repeatDelay: 0, oscillate: 'values'});
+        expect(timing.repetition).toEqual({repeatCount: 2, repeatDelay: 0, oscillation: 'values'});
     });
 
     it("gives the same timing as the transition and options passed apart", () => {
