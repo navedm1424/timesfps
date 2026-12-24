@@ -31,9 +31,9 @@ export function isKeyedByOffset<Value>(values: PropertyValues<Value>): values is
 }
 
 /** The stops one property's values stand for, in order, with one at each end; `property` names it in messages. Whether the values suit the property is for the platform to say. */
-export function stopsOf<Value>(property: string, values: PropertyValues<Value>): readonly TweenStop<Value>[] {
-    const givenStops = isValueList(values) ? listedStopsOf(values)
-        : isKeyedByOffset(values) ? keyedStopsOf(property, values)
+export function createStops<Value>(property: string, values: PropertyValues<Value>): readonly TweenStop<Value>[] {
+    const givenStops = isValueList(values) ? createListedStops(values)
+        : isKeyedByOffset(values) ? createKeyedStops(property, values)
         : [{offset: 1, value: values ?? null}];
     assertNotEmpty(givenStops.filter(({value}) => value !== null), () => errors.noValues(property));
 
@@ -44,12 +44,12 @@ export function stopsOf<Value>(property: string, values: PropertyValues<Value>):
 }
 
 /** Values spread evenly from 0 to 1; a list of one is the same as its value alone. */
-function listedStopsOf<Value>(values: readonly (Value | null)[]): TweenStop<Value>[] {
+function createListedStops<Value>(values: readonly (Value | null)[]): TweenStop<Value>[] {
     const lastIndex = values.length - 1;
     return values.map((value, index) => ({offset: lastIndex === 0 ? 1 : index / lastIndex, value: value ?? null}));
 }
 
-function keyedStopsOf<Value>(property: string, values: ValuesByOffset<Value>): TweenStop<Value>[] {
+function createKeyedStops<Value>(property: string, values: ValuesByOffset<Value>): TweenStop<Value>[] {
     for (const offset of Object.keys(values))
         assertInRange(Number(offset), 0, 1, () => errors.offsetOutOfRange(property, offset));
     return sortedEntriesOf(values).map(([offset, value]) => ({offset, value: value ?? null}));

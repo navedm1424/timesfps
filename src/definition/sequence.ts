@@ -56,7 +56,7 @@ export function sequence(): SequenceDefinitionBuilder;
 export function sequence<Platform extends PlatformContract, Timing extends SequenceTiming>(timing: Timing, mapping: SequenceMapping<Platform, Timing>): SequenceDefinition<Platform>;
 export function sequence<Platform extends PlatformContract>(timing?: SequenceTiming, mapping?: SequenceMapping<Platform>): SequenceDefinitionBuilder | SequenceDefinition<Platform> {
     if (!timing) return createSequenceDefinitionBuilder();
-    return createSequenceDefinition(definitionEntriesOf(timing, mapping));
+    return createSequenceDefinition(createDefinitionEntries(timing, mapping));
 }
 
 /** Animations and other sequences laid out in time, ready to play any number of times. */
@@ -103,7 +103,7 @@ export class SequenceDefinitionBuilder<Platform extends PlatformContract = never
         placement?: EntryPlacementOptions<Name, Names>
     ): SequenceDefinitionBuilder<Platform | Added, Names | Name>;
     add(...args: unknown[]): SequenceDefinitionBuilder<PlatformContract, string> {
-        const [definition, {name, at} = {}] = isDefinitionEntry(args) ? args : inlineEntryOf(args as InlineEntryArgs<PlatformContract>);
+        const [definition, {name, at} = {}] = isDefinitionEntry(args) ? args : createInlineEntry(args as InlineEntryArgs<PlatformContract>);
         const earlierNames = this.#entries.flatMap(entry => entry.name ?? []);
         if (name !== undefined) validateName(name, earlierNames);
         const position = createPositionDescriptor(at, earlierNames, name ?? this.#entries.length + 1);
@@ -125,19 +125,19 @@ function isDefinitionEntry(args: unknown[]): args is DefinitionEntryArgs<Platfor
 }
 
 /** The inline entry's animation, and its placement. */
-function inlineEntryOf<Platform extends PlatformContract>([target, values, timing, placement]: InlineEntryArgs<Platform>): [Definition<Platform>, EntryPlacementOptions | undefined] {
+function createInlineEntry<Platform extends PlatformContract>([target, values, timing, placement]: InlineEntryArgs<Platform>): [Definition<Platform>, EntryPlacementOptions | undefined] {
     return [new AnimationDefinition<Platform>(target, values, timing), placement];
 }
 
 /** The definitions of a sequence timing's entries, made from its mapping, which must map every entry; `path` leads to a nested one in messages. */
-function definitionEntriesOf<Platform extends PlatformContract>(timing: SequenceTiming, mapping: SequenceMapping<Platform> | undefined, path?: string): SequenceDefinitionEntries<Platform> {
+function createDefinitionEntries<Platform extends PlatformContract>(timing: SequenceTiming, mapping: SequenceMapping<Platform> | undefined, path?: string): SequenceDefinitionEntries<Platform> {
     assertDefined(mapping, () => errors.missingMapping(path));
     return timing.entries.map((entry): SequenceDefinitionEntry<Platform> => {
         const {name, position} = entry;
         const entryPath = path ? `${path}>${name}` : name;
         const entryMapping = mapping[name];
         if ('sequence' in entry)
-            return {name, position, sequence: createSequenceDefinition(definitionEntriesOf(entry.sequence, entryMapping as SequenceMapping<Platform> | undefined, entryPath))};
+            return {name, position, sequence: createSequenceDefinition(createDefinitionEntries(entry.sequence, entryMapping as SequenceMapping<Platform> | undefined, entryPath))};
 
         assertDefined(entryMapping, () => errors.missingMapping(entryPath));
         const [target, values]: [target?: Platform["target"], values?: ValuesOf<Platform>] = Array.isArray(entryMapping) ? entryMapping : [];
