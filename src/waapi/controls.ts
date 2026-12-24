@@ -51,12 +51,12 @@ export class AnimationControls {
 
     /** Calls the listener each time every animation has finished; gives back a function that stops it. */
     onFinish(listener: () => void): () => void {
-        return this.onEveryAnimation('finish', listener);
+        return this.#onEveryAnimation('finish', listener);
     }
 
     /** Calls the listener each time every animation has been canceled; gives back a function that stops it. */
     onCancel(listener: () => void): () => void {
-        return this.onEveryAnimation('cancel', listener);
+        return this.#onEveryAnimation('cancel', listener);
     }
 
     /**
@@ -67,7 +67,7 @@ export class AnimationControls {
         throw new Error("Retargeting isn't implemented yet.");
     }
 
-    private onEveryAnimation(type: 'finish' | 'cancel', listener: () => void): () => void {
+    #onEveryAnimation(type: 'finish' | 'cancel', listener: () => void): () => void {
         const dispatched = new Set<Animation>();
         const removers = this.animations.map(animation => {
             const handle = () => {

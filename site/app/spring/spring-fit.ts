@@ -1,12 +1,12 @@
-import {AnimationTiming, type SpringTransitionOptions} from "timesfps";
+import {animation, type SpringTransitionOptions} from "timesfps";
 import {
-    AnimationTracksResolver,
     CubicBezierEasing,
-    layoutOf,
+    NativeEffectsResolver,
     type NativeKeyframe,
-    plainNumberResolver,
-    PropertyStops,
-    SpringSplineFitter
+    naming,
+    plan,
+    SpringSplineFitter,
+    TracksResolver
 } from "timesfps/internals";
 import {springEasingOf} from "./spring-parameters";
 
@@ -71,14 +71,16 @@ export function fitSpring(transition: SpringTransitionOptions): SpringFit {
     };
 }
 
-/** The resolver only keys its tracks by element, so a plain object stands in for one, which the server doesn't have. */
+/** The plan only takes it as the target, the tracks are keyed by it, and both of the spring's values are given in one unit, so nothing reads it: a plain object stands in for an element. */
 const standInElement = {} as Element;
 
 /** The keyframes the WAAPI adapter plays the spring as, from 0 to 1. */
 function keyframesOf(transition: SpringTransitionOptions): readonly NativeKeyframe[] {
-    const elementValues = [{element: standInElement, properties: {progress: PropertyStops.of("progress", {0: 0, 1: 1})}}];
-    const tracks = AnimationTracksResolver.resolve(layoutOf(AnimationTiming.of(transition), 1), () => elementValues, plainNumberResolver);
-    const [effect, ...others] = tracks.get(standInElement)!.progress!;
+    const definition = animation(standInElement, {opacity: [0, 1]}, transition);
+    const definitionPlan = plan(definition, () => [standInElement]);
+    if (!definitionPlan) throw new Error("A spring on its stand-in element should have a plan.");
+    const tracks = NativeEffectsResolver.resolve(new TracksResolver(definitionPlan, naming).resolve());
+    const [effect, ...others] = tracks.get(standInElement)!.opacity!;
     if (!effect || others.length > 0) throw new Error("A spring on its own should play as one effect.");
     return effect.keyframes;
 }

@@ -1,5 +1,4 @@
-import type {SequenceTiming, SubsequenceTimingEntry} from "../sequence.ts";
-import {sortedByKey} from "../utils/records.ts";
+import type {SequenceTiming, SubsequenceTimingEntry} from "../sequence-timing.ts";
 
 export type CSSSelector = string;
 
@@ -13,14 +12,14 @@ export interface AnimatorOptions {
 
 export type CSSValue = number | string;
 
-/** One value to animate to, values listed evenly from 0 to 1, or values keyed by progress; `null` at an end stands for the value underneath. */
-export type ValueStops = CSSValue | readonly (CSSValue | null)[] | {
-    [progress: number]: CSSValue | null;
+/** One value to animate to, values listed evenly from 0 to 1, or values keyed by offset; `null` at an end stands for the value underneath, and one between the ends is skipped. */
+export type RawTweenStops = CSSValue | readonly (CSSValue | null)[] | {
+    [offset: number]: CSSValue | null;
 };
 
 /** Each property's values. */
 export type AnimationValues = {
-    [property: string]: ValueStops;
+    [property: string]: RawTweenStops;
 };
 
 /** The targets and values of an animation timing's entry. */
@@ -35,49 +34,23 @@ export type SequenceMapping<Timing extends SequenceTiming = SequenceTiming> = Ti
     } :
     never;
 
-/** A mapping as it's played: an animation's, or a sequence's. */
-export type MappingTree = AnimationMapping | SequenceMapping;
+/** A value for each property of each element. */
+export type ByElementAndProperty<Value> = ReadonlyMap<Element, { readonly [property: string]: Value }>;
 
-/** The values as stops keyed by progress, with the missing ones left out; a single value is the last, as in WAAPI. */
-export function progressStopsOf(property: string, valueStops: ValueStops): [progress: number, value: CSSValue][] {
-    const given: [number, CSSValue | null][] = typeof valueStops !== 'object'
-        ? [[1, valueStops]]
-        : Array.isArray(valueStops)
-            ? listedStopsOf(valueStops)
-            : sortedByKey(valueStops as { [progress: number]: CSSValue | null });
-    if (given.length === 0) throw new TypeError(`"${property}" has no values.`);
-
-    given.forEach(([progress, value], index) => {
-        if (!(progress >= 0 && progress <= 1))
-            throw new RangeError(`"${property}" has a value at ${progress}, outside the 0–1 range.`);
-        if (value === null && index !== 0 && index !== given.length - 1)
-            throw new TypeError(`"${property}" has a null between its ends; null only stands for the value underneath at the start or the end.`);
-    });
-    const stops = given.filter((stop): stop is [number, CSSValue] => stop[1] !== null);
-    if (stops.length === 0) throw new TypeError(`"${property}" has no values.`);
-    return stops;
+/** The same elements and properties, each with its value transformed. */
+export function mapByElementAndProperty<From, To>(source: ByElementAndProperty<From>, transform: (value: From, element: Element, property: string) => To): ByElementAndProperty<To> {
+    return new Map([...source].map(([element, valuesByProperty]) => [element, Object.fromEntries(
+        Object.entries(valuesByProperty).map(([property, value]) => [property, transform(value, element, property)])
+    )]));
 }
 
-/** Every property's values must take one of the forms, as `progressStopsOf` reads them. */
-export function checkAnimationValues(values: AnimationValues): void {
-    for (const [property, valueStops] of Object.entries(values)) progressStopsOf(property, valueStops);
-}
-
-function listedStopsOf(values: readonly (CSSValue | null)[]): [number, CSSValue | null][] {
-    if (values.length === 1) return [[1, values[0]!]];
-    return values.map((value, index) => [index / (values.length - 1), value]);
-}
-
-/** The target's elements, each once; a target with none is a mistake. */
+/** The target's elements, each once. */
 export function resolveTargets(target: Target, scope: Element): Element[] {
-    const elements = typeof target === 'string' ? [...scope.querySelectorAll(target)]
-        : typeof target === 'function' ? elementsOf(target(scope))
-        : elementsOf(target);
-    if (elements.length === 0)
-        throw new Error(typeof target === 'string' ? `"${target}" matches no elements.` : "The target has no elements.");
-    return [...new Set(elements)];
-}
+    const elementOrElements = typeof target === 'string'
+        ? scope.querySelectorAll(target)
+        : typeof target === 'function'
+            ? target(scope)
+            : target;
 
-function elementsOf(found: Element | Iterable<Element>): Element[] {
-    return Symbol.iterator in found ? [...found] : [found];
+    return [...new Set(Symbol.iterator in elementOrElements ? elementOrElements : [elementOrElements])];
 }

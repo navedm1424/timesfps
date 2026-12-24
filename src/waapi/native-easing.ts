@@ -1,4 +1,4 @@
-import type {CubicBezierEasingParams, StepPosition, StepsEasingParams} from "../easing.ts";
+import {CubicBezierEasing, type CubicBezierEasingParams, type Easing, LinearEasing, type StepPosition, StepsEasing, type StepsEasingParams} from "../easing.ts";
 
 /** A point of a CSS `linear()` easing; two at the same input make a jump. */
 export interface LinearPoint {
@@ -9,8 +9,8 @@ export interface LinearPoint {
 /** An easing WAAPI takes as it is. */
 export type NativeEasing =
     | { type: 'linear' }
-    | { type: 'cubic-bezier'; definition: CubicBezierEasingParams }
-    | { type: 'steps'; definition: StepsEasingParams }
+    | { type: 'cubic-bezier'; params: CubicBezierEasingParams }
+    | { type: 'steps'; params: StepsEasingParams }
     | { type: 'linear-points'; points: readonly LinearPoint[] };
 
 const cssStepPositions: { [Position in StepPosition]: string } = {
@@ -20,14 +20,23 @@ const cssStepPositions: { [Position in StepPosition]: string } = {
     jumpBoth: 'jump-both'
 };
 
+/** The easing as WAAPI takes it as it is, over its whole window; `undefined` for one CSS has no single form of, which every other easing is. */
+export function nativeEasingOf(easing: Easing): NativeEasing | undefined {
+    if (!easing.isWhole) return undefined;
+    if (easing instanceof LinearEasing) return {type: 'linear'};
+    if (easing instanceof CubicBezierEasing) return {type: 'cubic-bezier', params: easing.params};
+    if (easing instanceof StepsEasing) return {type: 'steps', params: easing.params};
+    return undefined;
+}
+
 export function cssEasingOf(easing: NativeEasing): string {
     switch (easing.type) {
         case 'linear':
             return 'linear';
         case 'cubic-bezier':
-            return `cubic-bezier(${easing.definition.join(', ')})`;
+            return `cubic-bezier(${easing.params.join(', ')})`;
         case 'steps': {
-            const [count, position = 'jumpEnd'] = easing.definition;
+            const [count, position = 'jumpEnd'] = easing.params;
             return `steps(${count}, ${cssStepPositions[position]})`;
         }
         case 'linear-points':

@@ -3,9 +3,8 @@
 `timesfps` is a TypeScript library for designing animations that play natively in the browser.
 
 - **Truly fluid native springs.** Springs are fitted as cubic Béziers that follow the real motion within 0.1%, not sampled into `linear()` approximations.
-- **Yoyo and mirror repeats.** Every other play runs backwards (`reverse`), or swaps its values while its easing keeps running forwards (`mirror`).
-- **Repeat delays,** on animations and sequences alike.
-- **Compounding nested repeats.** Sequences nest, and an animation repeating inside a repeating sequence plays all of its repeats in every iteration of the sequence.
+- **Yoyo and mirror repeats.** Every other iteration runs backwards (`reverse`), or swaps its values while its easing keeps running forwards (`mirror`).
+- **Repeat delays** between an animation's iterations.
 
 It's built on the Web Animations API. You describe an animation once and map it onto elements and CSS values, and it runs as native animations, with no JavaScript per frame.
 
@@ -37,32 +36,47 @@ Both give you a **definition**, which an **animator** plays (see Controls). `ani
 ```ts
 import {animator, sequence, stagger} from "timesfps";
 
-const page = animator();
+const scope = animator();
 
 // A fade with a CSS easing.
-page.animate('.card', {opacity: [0, 1], scale: [0.95, 1]}, {duration: 0.4, easing: 'easeOut'});
+scope.animate('.card', {opacity: [0, 1], scale: [0.95, 1]}, {duration: 0.4, easing: 'easeOut'});
 
 // A springy pulse that ripples out from the middle dot, forever.
-page.animate('.dot', {scale: [1, 1.4]}, {
+scope.animate('.dot', {scale: [1, 1.4]}, {
     visualDuration: 0.3, bounce: 0.4,
     delay: stagger(0.05, {from: 'center'}),
     repeat: Infinity, repeatMode: 'mirror', repeatDelay: 0.6
 });
 
-// A choreographed intro that plays twice: forwards, then backwards.
+// A choreographed intro.
 const intro = sequence()
-    .add('h1', {opacity: [0, 1], translate: [-40, 0]}, {duration: 0.6, bounce: 0.2}, {name: 'title'})
-    .add('h2', {opacity: [0, 1]}, {duration: 0.4, easing: 'easeOut'}, {at: '-0.3'})
-    .add('#cta', {scale: [0.8, 1]}, {stiffness: 300, damping: 20}, {at: 'title<+50%'})
-    .build({repeat: 1, repeatMode: 'reverse'});
+    .add(
+        'h1',
+        {opacity: [0, 1], translate: [-40, 0]},
+        {duration: 0.6, bounce: 0.2},
+        {name: 'title'}
+    )
+    .add(
+        'h2',
+        {opacity: [0, 1]},
+        {duration: 0.4, easing: 'easeOut'},
+        {at: '-0.3'}
+    )
+    .add(
+        '#cta',
+        {scale: [0.8, 1]},
+        {stiffness: 300, damping: 20},
+        {at: 'title<+50%'}
+    )
+    .build();
 
-page.animate(intro);
+scope.animate(intro);
 
-// One definition, played in two places: each card lifts, and its icon fades in a quarter of the way through.
+// One definition, played in two places: the cards lift one after another, then their icons fade in.
 const cards = sequence()
-    .add('.card', {translate: [40, 0]}, {duration: 0.6, bounce: 0.2}, {name: 'lift'})
-    .add('.card .icon', {opacity: [0, 1]}, {duration: 0.3}, {at: 'lift<+25%'})
-    .build({delay: stagger(0.1)});
+    .add('.card', {translate: [40, 0]}, {duration: 0.6, bounce: 0.2, delay: stagger(0.1)})
+    .add('.card .icon', {opacity: [0, 1]}, {duration: 0.3, delay: stagger(0.1)})
+    .build();
 
 animator({scope: featuredList}).animate(cards);
 animator({scope: archiveList}).animate(cards);
@@ -96,7 +110,7 @@ It returns an `AnimationDefinition`. Nothing is looked up or read until you play
 - The **scope** is the element you pass to `animator({scope})`. It defaults to `document.documentElement`.
 - A function can return one element, or any iterable of them, such as an array or a `NodeList`.
 - Each element is animated once, even if the target lists it twice.
-- A target that matches no elements throws when you play.
+- A target that matches no elements plays nothing. In a sequence, its entry keeps its position and takes no time there.
 
 ### Values
 
@@ -106,11 +120,11 @@ Values are keyed by property. Each property takes its values in one of three for
 animation('.card', {
     opacity: 1,                          // one value: animates to it
     scale: [0.9, 1.05, 1],               // a list: spread evenly from start to end
-    translate: {0: -40, 0.7: 8, 1: 0}    // keyed by progress, from 0 to 1
+    translate: {0: -40, 0.7: 8, 1: 0}    // keyed by offset, from 0 to 1
 }, timing);
 ```
 
-**What a key means.** Values are keyed by **progress**, which is how far the animation has gone through its change, not through its time. The timing's easing decides how progress moves over time, and between keys the value changes linearly with progress. A spring that overshoots carries the value past its end, continuing the last stretch.
+**What a key means.** Values are keyed by **offset**, which is how far the animation has gone through its change, not through its time. The timing's easing decides how the offset moves over time, and between keys the value changes linearly with the offset. A spring that overshoots carries the value past its end, continuing the last stretch.
 
 **Missing ends.**
 
@@ -121,8 +135,14 @@ animation('.card', {
 | `{0: 0}` or `[0, null]` | from 0, to the value underneath |
 | `[null, 1]` | from the value underneath, to 1, the same as `1` |
 
-- **The value underneath** is what the property would show at that moment without this animation: the value an earlier animation leaves it at, or, with none, the property's current value when you call `animate()`.
-- `null` stands for the value underneath. It's only allowed at the start or the end.
+- **The value underneath** is what shows under this animation as it starts, or as it ends, from the animations it shows over on the same property of the same element ([Overlaps](#overlaps)):
+    - one still running then, at its value then;
+    - or one that has ended and holds its end value.
+    - When several do, it's the one that shows on top of them.
+    - With none of these, it's the property's current value when you call `animate()`.
+- **The animation after this one never gives it a value.** To end where the next one starts, give that value as this one's end.
+- **An animation that repeats forever** never ends, so its missing end is what's held under it once the animations under it are done, or the current value.
+- `null` at the start or the end stands for the value underneath. Between them, it's skipped.
 - Keys outside 0–1 throw.
 
 **Numbers and units.**
@@ -133,16 +153,18 @@ animation('.card', {
 
 **Any value the property takes works,** including colours, filters and transforms, except in these cases:
 
-- the timing is a spring;
-- the values have keys between 0 and 1, and the animation repeats with a `repeatDelay`, in `mirror` mode, or inside a repeating sequence;
-- a value is missing at 0, and the animation starts while the value underneath is still changing.
+| Case | Values that must be single numbers |
+|---|---|
+| The timing is a spring. | All of the animation's. |
+| The easing is a cubic Bézier that turns back on the way, overshooting or dipping, and the values have keys between 0 and 1. | All of the animation's. |
+| A start or end is missing, and at that moment the animation underneath it is partway between two of its keys ([Overlaps](#overlaps)). | Those two values of the animation underneath. |
 
-In these cases, every value must be a single number, with or without a unit (`'2em'`, `'50%'`, `'0.5turn'`), or a CSS expression that comes to one (`'calc(100% - 2rem)'`, `'var(--size)'`). Also in these cases:
+A single number is one with or without a unit (`'2em'`, `'50%'`, `'0.5turn'`), or a CSS expression that comes to one (`'calc(100% - 2rem)'`, `'var(--size)'`). Also in these cases:
 
 | Rule | Example |
 |---|---|
 | Values in different units must convert to one unit on each element | `{0: 10, 1: '2em'}` works; `{0: '10px', 1: '50%'}` throws |
-| A missing end takes the unit of the value underneath, so that value must be a single number with a unit, and your values must convert to it | `{1: '2em'}` from a current `width` of `120px` works |
+| A missing start or end among the values that must be numbers takes the unit of the value underneath, so that value must be a single number with a unit, and the others must convert to it | `{1: '2em'}` on a spring, from a current `width` of `120px`, works |
 | Properties that take several values at once throw | `transform`, a two-value `translate` |
 
 For compound values in these cases, animate a custom property registered with `@property` and use it in your CSS:
@@ -165,7 +187,7 @@ animation('.card', {'--y': {0: '20px', 1: '0px'}}, {duration: 0.6, bounce: 0.2})
 
 ### Timing
 
-The third argument is the timing: a **transition**, which shapes one play, with the **playback options** spread into it.
+The third argument is the timing: a **transition**, which shapes one iteration, with the **playback options** spread into it.
 
 ```ts
 {duration: 0.4, easing: 'easeOut', delay: 0.1, repeat: 2, repeatMode: 'reverse'}
@@ -212,8 +234,8 @@ Springs come in three kinds. You pick one by the fields you give, and each works
 {stiffness: 260, damping: 22, mass: 1}
 ```
 
-- **`bounce`** is between -1 and 1. 0 doesn't overshoot, towards 1 it bounces more, and below 0 it creeps in more slowly. It's required.
-- **`velocity`** is the starting speed, in progress per second.
+- **`bounce`** is between -1 and 1. 0 doesn't overshoot, towards 1 it bounces more, and below 0 it creeps in more slowly. A visual spring without it throws, and a `duration` without it is an eased transition, not a spring.
+- **`velocity`** is the starting speed, in offset per second: 1 covers the whole change in a second.
 - **`restDelta`** is how close to the target counts as at rest, between 0 and 1. Other springs use 0.001.
 - **Durations, stiffness, damping and mass** must be positive.
 - **One kind per transition.** Fields from different kinds, such as `easing` with `bounce`, or `duration` with `stiffness`, throw.
@@ -222,12 +244,12 @@ Springs come in three kinds. You pick one by the fields you give, and each works
 
 | Option | Meaning | Default |
 |---|---|---|
-| `delay` | Seconds before the first play, or a stagger. It isn't repeated. | `0` |
-| `repeat` | Plays after the first. `Infinity` repeats forever. | `0` |
-| `repeatDelay` | Seconds between plays, never after the last. | `0` |
-| `repeatMode` | How every other play runs. | `'loop'` |
+| `delay` | Seconds before the first iteration, or a stagger. It isn't repeated. | `0` |
+| `repeat` | Iterations after the first. `Infinity` repeats forever. | `0` |
+| `repeatDelay` | Seconds between iterations, never after the last. | `0` |
+| `repeatMode` | How every other iteration runs. | `'loop'` |
 
-| `repeatMode` | Every other play |
+| `repeatMode` | Every other iteration |
 |---|---|
 | `'loop'` | starts from the beginning again. |
 | `'reverse'` | runs backwards in time, easing included. |
@@ -275,14 +297,14 @@ A stagger is just a function `(index, total) => seconds`, so you can pass your o
 sequence()
     .add(target, values, timing, placement?)
     .add(definition, placement?)
-    .build(playbackOptions?)
+    .build()
 ```
 
 A sequence lays **entries** out in time. An entry is an animation, written inline or as an `animation()` definition, or another sequence.
 
 - **Inline:** `add(target, values, timing, placement?)` takes the same arguments as `animation()`, and the entry's placement: `{name?, at?}`.
 - **A definition:** `add(definition, placement?)` takes an `animation()` definition or a built sequence, with `{name?, at?}`.
-- **`build(playbackOptions?)`** gives you a `SequenceDefinition`. It takes the sequence's own `delay`, which can be a stagger, and its repeat options.
+- **`build()`** gives you a `SequenceDefinition`.
 
 ```ts
 const fadeIn = animation('.note', {opacity: [0, 1]}, {duration: 0.3});
@@ -321,7 +343,7 @@ An entry's `at` says when it starts: a **reference point**, then up to three **o
 | `+0.2`, `-0.3` | seconds, later or earlier |
 
 - **The reference duration** is the referenced entry's duration, or, for `<<` and `>>`, the time from the start of the sequence until everything so far has ended.
-- **An entry's duration** runs from when it first starts to when it ends, repeats included.
+- **An entry starts** at its position, before its `delay`, and **its duration** runs from there to when it ends, its delay and repeats included.
 - **A number** is seconds from the start of the sequence: `1.5` is the same as `'<<+1.5'`.
 - **Offsets add up.** `'<+50%-=50%+0.1'` centres this entry halfway through the previous one, then moves it 0.1 seconds later.
 
@@ -342,7 +364,7 @@ An entry's `at` says when it starts: a **reference point**, then up to three **o
 **Rules.**
 
 - Before the first entry, the previous entry and everything so far are the start of the sequence, with a duration of 0.
-- An entry that repeats forever counts as ending after its first play.
+- An entry that repeats forever counts as ending after its first iteration.
 - A position that lands before the start of the sequence starts at its start.
 
 **These throw** when you add the entry to a `SequenceTiming` builder, or when you build a `sequence()`:
@@ -358,15 +380,15 @@ An entry's `at` says when it starts: a **reference point**, then up to three **o
 | `'later<'` | `later` isn't an earlier entry. |
 | `'+abc'`, `'+Infinity'` | Not a finite number. |
 
-### Nesting and repeating
+### Nesting
 
-Sequences nest, and take the same repeat options as animations:
+Sequences nest:
 
 ```ts
 const card = sequence()
     .add('.card', {scale: [1, 1.05]}, {duration: 0.3, easing: 'easeOut'})
     .add('.card .icon', {opacity: [0.6, 1]}, {duration: 0.5}, {at: '<'})
-    .build({repeat: 2, repeatDelay: 0.5, repeatMode: 'reverse'});
+    .build();
 
 const page = sequence()
     .add(intro, {name: 'intro'})
@@ -376,35 +398,17 @@ const page = sequence()
 
 - A nested sequence is one entry of the outer one. Its own positions only place its entries within it.
 - Positions never refer into a nested sequence.
-- **Repeats compound.** An animation that repeats inside a repeating sequence plays all of its repeats in every iteration of the sequence.
-- **Infinite repeats inside.** An animation that repeats forever plays only its first iteration in each iteration of the sequence, and carries on repeating once the sequence is done.
-- For a sequence, `'reverse'` reverses the whole iteration in time. `'mirror'` does the same, but keeps each animation's easing running forwards through swapped values.
-
-### Staggered sequences
-
-A sequence's `delay` can be a stagger. The sequence then plays once for each element index: the copy at index 2 plays the third element of each of its animations, and its positions chain within that copy alone.
-
-```ts
-const cards = sequence()
-    .add('.card', {scale: [1, 1.05]}, {duration: 0.3}, {name: 'lift'})
-    .add('.card .icon', {opacity: [0, 1]}, {duration: 0.5})
-    .build({delay: stagger(0.1)});
-
-animator().animate(cards);
-```
-
-- Each card's icon fades in once that card has lifted.
-- Every animation inside a staggered sequence needs as many elements as the others, or playing throws.
-- A stagger inside it gives each index its own delay, which pushes that entry on in that copy only.
 
 ### Overlaps
 
 When entries animate the same property of the same element:
 
-- The one added later shows over the earlier one while it runs.
-- An earlier entry that falls entirely within a later one never shows.
-- Only the entry that starts first holds its start values before it starts.
-- An entry holds its end values after it ends, unless one added before it is still running.
+- The one that starts later shows over the earlier one while it runs, and the earlier one shows again once it ends. When they start together, the one added later shows over the other.
+- Entries whose ends only touch don't overlap.
+- An entry that repeats forever keeps running under the entries that start after it, and shows again each time one of them ends.
+- An entry that one over it covers from its start to its end never shows.
+- On each property of each element, only the topmost of the entries that start first holds its start values before it starts.
+- An entry holds its end values after it ends, unless an entry it shows over is still running at that moment. That one then shows again.
 
 <br/><br/>
 
@@ -436,11 +440,11 @@ const reveal = SequenceTiming.builder()
     .add(rise, 'title')
     .add({duration: 0.4, easing: 'easeOut'}, 'subtitle', '-0.3')
     .add({stiffness: 300, damping: 20}, 'cta', 'title<+50%')
-    .build({repeat: 1, repeatMode: 'reverse'});
+    .build();
 ```
 
 - **`add(timing, name, at?)`**: the name is required, because the mapping refers to entries by it. The timing is an `AnimationTiming`, a transition with its options, or another `SequenceTiming`. Positions work as in `sequence()`.
-- **`build(playbackOptions?)`** takes the same options as a sequence's `build`.
+- **`build()`** gives you the `SequenceTiming`.
 - Builders are immutable here too.
 
 To play it, give an animator's `animate()` the timing and a **mapping** of the same shape, keyed by entry name. Each animation entry takes `[target, values]`, and a nested sequence timing takes a nested mapping:
@@ -488,7 +492,7 @@ const controls = animator({scope}).animate(definition);
 | `animations` | The native `Animation` objects. |
 
 - Animations hold their end values after they end. To let go of them, cancel the controls once they've finished.
-- Each native animation's `id` is its entry's path and its property, such as `intro>title:opacity`, or just the property for an animation on its own. Unnamed entries are named `a`, `b`, … in their order.
+- Each native animation's `id` is its entry's path and its property, such as `intro>title:opacity`, or just the property for an animation on its own. Unnamed entries are named `a`, `b`, … in their order. An `id` isn't unique: an entry's animations on each of its elements share it, and an entry that repeats can play as more than one animation.
 
 <br/><br/>
 
@@ -525,7 +529,7 @@ animator().animate('.card', {opacity: [0, 1]}, {duration: 0.6, bounce: 0.2, dela
 
 Things that work differently:
 
-- **One easing across all values.** Motion eases each segment between keyframes on its own. Here, the easing runs once from 0 to 1, and the values change linearly with progress between their keys. Motion's `times` are fractions of the time; keys here are progress.
+- **One easing across all values.** Motion eases each segment between keyframes on its own. Here, the easing runs once from 0 to 1, and the values change linearly with the offset between their keys. Motion's `times` are fractions of the time; keys here are offsets.
 - **Timing is always given.** Motion picks a default transition per property. Here, every animation states its own.
 - **Springs.**
     - The same `visualDuration` swings 1.2 times faster here, so pass 1.2 × Motion's.
@@ -558,7 +562,7 @@ animator().animate('.card', {opacity: [0, null], '--y': ['20px', null]}, {
 | `yoyo: true` | `repeatMode: 'reverse'` |
 | `repeatDelay` | `repeatDelay` |
 | `stagger: 0.1` | `delay: stagger(0.1)` |
-| `stagger: {each, amount, from, ease}` | `stagger({step: each, spread: amount, from, easing})`. `from: 'start'` is `'first'`, and `'end'` is `'last'`. There's no `'edges'`, `'random'` or `grid`. |
+| `stagger: {each, from, ease}`, `stagger: {amount, from, ease}` | `stagger({step: each, from, easing})`, `stagger({spread: amount, from, easing})`. Give one of `step` and `spread`: both together throw. `from: 'start'` is `'first'`, and `'end'` is `'last'`. There's no `'edges'`, `'random'` or `grid`. |
 | `x: 100` | `translate: 100` |
 | `y: 20` | a registered custom property, as `'--y'` above (see Values) |
 | `gsap.timeline().to(target, vars, position)` | `sequence().add(target, values, timing, {at})` |
@@ -593,10 +597,10 @@ animator().animate(element, {opacity: [0, 1]}, {duration: 0.4, easing: 'easeOut'
 | Milliseconds | Seconds |
 | `easing: 'ease-out'` | `easing: 'easeOut'` |
 | `'cubic-bezier(…)'`, `'steps(4, jump-start)'` | `[x1, y1, x2, y2]`, `[4, 'jumpStart']` |
-| `iterations: 3` | `repeat: 2`, the plays after the first |
+| `iterations: 3` | `repeat: 2`, the iterations after the first |
 | `iterations: Infinity` | `repeat: Infinity` |
 | `direction: 'alternate'` | `repeatMode: 'reverse'` |
-| Keyframe `offset` | progress keys, which mean the same: positions along the eased progress |
+| Keyframe `offset` | offset keys, which mean the same: positions along the eased change |
 | A single keyframe | a single value |
 | `fill` | none: the overlap rules decide what holds, and end values hold |
 | `animation.currentTime = ms` | `controls.seek(seconds)` |
