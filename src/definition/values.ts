@@ -1,5 +1,7 @@
 import {errors} from "../errors.ts";
+import type {Offset} from "../types.ts";
 import {assertInRange, assertNotEmpty} from "../utils/assertions.ts";
+import {sortedEntriesOf} from "../utils/records.ts";
 
 /** Values keyed by their offset, from 0 to 1. */
 export type ValuesByOffset<Value> = { readonly [offset: number]: Value | null };
@@ -10,6 +12,12 @@ export type ValuesByOffset<Value> = { readonly [offset: number]: Value | null };
  * An array is always a list, and a plain object is always keyed by offset; anything else is one value.
  */
 export type PropertyValues<Value> = Value | readonly (Value | null)[] | ValuesByOffset<Value>;
+
+/** One value at its offset. A `null` value, which only a stop at 0 or 1 can have, is the value underneath. */
+export interface TweenStop<Value = unknown> {
+    offset: Offset;
+    value: Value | null;
+}
 
 export function isValueList<Value>(values: PropertyValues<Value>): values is readonly (Value | null)[] {
     return Array.isArray(values);
@@ -22,19 +30,27 @@ export function isKeyedByOffset<Value>(values: PropertyValues<Value>): values is
     return prototype === null || Object.getPrototypeOf(prototype) === null;
 }
 
-/** Every property must have a value other than `null`, and offsets must be from 0 to 1; whether the values suit the property is for the platform to say. */
-export function validateValues(values: { readonly [property: string]: PropertyValues<unknown> }): void {
-    for (const [property, propertyValues] of Object.entries(values)) {
-        if (isKeyedByOffset(propertyValues)) {
-            for (const offset of Object.keys(propertyValues))
-                assertInRange(Number(offset), 0, 1, () => errors.offsetOutOfRange(property, offset));
-        }
-        const givenValues = listedValuesOf(propertyValues).filter(value => value !== null && value !== undefined);
-        assertNotEmpty(givenValues, () => errors.noValues(property));
-    }
+/** The stops one property's values stand for, in order, with one at each end; `property` names it in messages. Whether the values suit the property is for the platform to say. */
+export function stopsOf<Value>(property: string, values: PropertyValues<Value>): readonly TweenStop<Value>[] {
+    const givenStops = isValueList(values) ? listedStopsOf(values)
+        : isKeyedByOffset(values) ? keyedStopsOf(property, values)
+        : [{offset: 1, value: values ?? null}];
+    assertNotEmpty(givenStops.filter(({value}) => value !== null), () => errors.noValues(property));
+
+    const stops = givenStops.filter(({offset, value}) => value !== null || offset === 0 || offset === 1);
+    if (stops[0]?.offset !== 0) stops.unshift({offset: 0, value: null});
+    if (stops.at(-1)?.offset !== 1) stops.push({offset: 1, value: null});
+    return stops;
 }
 
-function listedValuesOf(values: PropertyValues<unknown>): readonly unknown[] {
-    if (isValueList(values)) return values;
-    return isKeyedByOffset(values) ? Object.values(values) : [values];
+/** Values spread evenly from 0 to 1; a list of one is the same as its value alone. */
+function listedStopsOf<Value>(values: readonly (Value | null)[]): TweenStop<Value>[] {
+    const lastIndex = values.length - 1;
+    return values.map((value, index) => ({offset: lastIndex === 0 ? 1 : index / lastIndex, value: value ?? null}));
+}
+
+function keyedStopsOf<Value>(property: string, values: ValuesByOffset<Value>): TweenStop<Value>[] {
+    for (const offset of Object.keys(values))
+        assertInRange(Number(offset), 0, 1, () => errors.offsetOutOfRange(property, offset));
+    return sortedEntriesOf(values).map(([offset, value]) => ({offset, value: value ?? null}));
 }

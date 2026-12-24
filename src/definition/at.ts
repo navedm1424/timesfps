@@ -50,8 +50,7 @@ const offsetKindOrder = ['referenceFraction', 'selfFraction', 'seconds'] as cons
 /** One offset: a sign, `=` for the inserted entry's duration, an amount whose exponent may have its own sign, and `%` for a share. */
 const offsetPattern = /([+-])(=?)((?:[eE][+-]|[^+\-%])*)(%?)/y;
 
-/** Definitions keep the `at` itself; this is how every stage after them reads it. */
-export function parseAt(at: At = '>'): PositionDescriptor {
+function parseAt(at: At): PositionDescriptor {
     if (typeof at === 'number')
         return {reference: {kind: 'everythingSoFar'}, anchor: 'start', offset: {seconds: at, referenceFraction: 0, selfFraction: 0}};
 
@@ -85,12 +84,16 @@ export function parseAt(at: At = '>'): PositionDescriptor {
     return {reference, anchor, offset};
 }
 
-/** A position must follow the syntax, its offsets must be finite, and the entry it refers to must come before it; `entry` is this entry's name, or its place from 1. */
-export function validateAt(at: At | undefined, earlierNames: readonly string[], entry: string | number): void {
-    if (at === undefined) return;
-    const {reference, offset} = parseAt(at);
+/**
+ * What an entry's `at` means; without one, it starts at the previous entry's end.
+ * An `at` must follow the syntax, its offsets must be finite, and the entry it refers to must come before it; `entry` is this entry's name, or its place from 1.
+ */
+export function createPositionDescriptor(at: At = '>', earlierNames: readonly string[], entry: string | number): PositionDescriptor {
+    const position = parseAt(at);
+    const {reference, offset} = position;
     for (const amount of Object.values(offset))
         assertFinite(amount, () => errors.infinitePosition(entry, at));
     if (reference.kind === 'entry')
         assertIncludes(earlierNames, reference.name, () => errors.unknownReference(entry, reference.name));
+    return position;
 }

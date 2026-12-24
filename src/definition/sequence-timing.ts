@@ -1,16 +1,16 @@
 import {errors} from "../errors.ts";
 import {assertMatches, assertNotEmpty, assertUnique} from "../utils/assertions.ts";
 import {AnimationTiming, type AnimationTimingOptions} from "./animation-timing.ts";
-import {type At, validateAt} from "./at.ts";
+import {type At, type PositionDescriptor, createPositionDescriptor} from "./at.ts";
 
-export interface AnimationTimingEntry<Name extends string = string, Names extends string = string> {
+export interface AnimationTimingEntry<Name extends string = string> {
     name: Name;
-    at: At<Names> | undefined;
+    position: PositionDescriptor;
     animation: AnimationTiming;
 }
-export interface SubsequenceTimingEntry<Name extends string = string, Subsequence extends SequenceTiming = SequenceTiming, Names extends string = string> {
+export interface SubsequenceTimingEntry<Name extends string = string, Subsequence extends SequenceTiming = SequenceTiming> {
     name: Name;
-    at: At<Names> | undefined;
+    position: PositionDescriptor;
     sequence: Subsequence;
 }
 
@@ -50,12 +50,12 @@ export class SequenceTimingBuilder<Entries extends SequenceTimingEntries = []> {
         timing: AnimationTiming | AnimationTimingOptions,
         name: Name,
         at?: At<EntryNames<Entries>>
-    ): SequenceTimingBuilder<[...Entries, AnimationTimingEntry<Name, EntryNames<Entries>>]>;
+    ): SequenceTimingBuilder<[...Entries, AnimationTimingEntry<Name>]>;
     add<Name extends string, Subsequence extends SequenceTiming>(
         sequence: Subsequence,
         name: Name,
         at?: At<EntryNames<Entries>>
-    ): SequenceTimingBuilder<[...Entries, SubsequenceTimingEntry<Name, Subsequence, EntryNames<Entries>>]>;
+    ): SequenceTimingBuilder<[...Entries, SubsequenceTimingEntry<Name, Subsequence>]>;
     add(
         timing: AnimationTiming | AnimationTimingOptions | SequenceTiming,
         name: string,
@@ -63,11 +63,11 @@ export class SequenceTimingBuilder<Entries extends SequenceTimingEntries = []> {
     ): SequenceTimingBuilder<[...Entries, SequenceTimingEntry]> {
         const earlierNames = this.#entries.map(entry => entry.name);
         validateName(name, earlierNames);
-        validateAt(at, earlierNames, name);
+        const position = createPositionDescriptor(at, earlierNames, name);
 
         return this.#addEntry(timing instanceof SequenceTiming
-            ? {name, at, sequence: timing}
-            : {name, at, animation: timing instanceof AnimationTiming ? timing : AnimationTiming.of(timing)});
+            ? {name, position, sequence: timing}
+            : {name, position, animation: timing instanceof AnimationTiming ? timing : AnimationTiming.of(timing)});
     }
 
     build(): SequenceTiming<Entries> {

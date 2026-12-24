@@ -1,6 +1,6 @@
 import {AnimationTiming, type AnimationTimingOptions} from "./animation-timing.ts";
-import type {AnimationMapping, PlatformContract, ValuesOf} from "./platform-contract.ts";
-import {validateValues} from "./values.ts";
+import type {AnimationMapping, PlatformContract, StopsOf, ValuesOf} from "./platform-contract.ts";
+import {stopsOf} from "./values.ts";
 
 /** What defines an animation: a target and values that suit each other, and a timing. */
 export type AnimationArgs<Platform extends PlatformContract> = [...mapping: AnimationMapping<Platform>, timing: AnimationTiming | AnimationTimingOptions];
@@ -11,16 +11,17 @@ export function createAnimation<Platform extends PlatformContract>(target: Platf
     return new AnimationDefinition<Platform>(target, values, timing);
 }
 
-/** A timing bound to a target and values, all as the author wrote them, ready to play any number of times. */
+/** A timing bound to a target and its properties' stops, ready to play any number of times. */
 export class AnimationDefinition<Platform extends PlatformContract = PlatformContract> {
     readonly target: Platform["target"];
-    readonly values: ValuesOf<Platform>;
+    readonly stops: StopsOf<Platform>;
     readonly timing: AnimationTiming;
 
     constructor(target: Platform["target"], values: ValuesOf<Platform>, timing: AnimationTiming | AnimationTimingOptions) {
-        validateValues(values);
         this.target = target;
-        this.values = {...values};
+        this.stops = Object.fromEntries(
+            Object.entries(values).map(([property, propertyValues]) => [property, stopsOf(property, propertyValues)])
+        ) as StopsOf<Platform>;
         this.timing = timing instanceof AnimationTiming ? timing : AnimationTiming.of(timing);
     }
 }

@@ -1,4 +1,4 @@
-import type {PropertyValues} from "./values.ts";
+import type {PropertyValues, TweenStop} from "./values.ts";
 
 /** What a platform says can be animated. Definitions are generic over it, and take a union of contracts for several platforms. */
 export interface PlatformContract {
@@ -11,6 +11,11 @@ export interface PlatformContract {
 /** Each property's values. */
 export type ValuesOf<Platform extends PlatformContract> = Platform extends PlatformContract ?
     { readonly [Property in keyof Platform["properties"]]?: PropertyValues<Platform["properties"][Property]> } :
+    never;
+
+/** Each property's stops, which its values stand for. */
+export type StopsOf<Platform extends PlatformContract> = Platform extends PlatformContract ?
+    { readonly [Property in keyof Platform["properties"]]?: readonly TweenStop<Platform["properties"][Property]>[] } :
     never;
 
 /** A target and its values. With several platforms, both must come from the same one. */
