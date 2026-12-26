@@ -29,18 +29,4 @@
 
 ## SPEC.md
 
-`SPEC.md` speaks to the people who work on the library.
-
-**Flow.** It starts with:
-
-1. The purpose: what the library is and why it exists.
-2. The API surface, in this order:
-    1. The timing models, with easings, repeats and everything they depend on.
-    2. The definition API: targets, values, timing and options.
-    3. The controls.
-
-The sections after these keep their own flow.
-
-**Content.** Detailed, comprehensive, precise and technical. Cover every detail of everything, implementation details included: everything a developer new to the project needs.
-
-**Scannability.** Even more than the README: comprehensive, yet incredibly easy to scan and absorb.
+**Format.** The root `SPEC.md` follows the format in `SPEC-BLUEPRINT.md`. This applies only to the root `SPEC.md`. The per-directory `SPEC.md` files don't necessarily follow the blueprint.

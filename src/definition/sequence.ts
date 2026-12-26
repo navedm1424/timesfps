@@ -1,6 +1,6 @@
 import {errors} from "../errors.ts";
 import {assertDefined, assertNotEmpty} from "../utils/assertions.ts";
-import {AnimationDefinition} from "./animation.ts";
+import {type AnimationArgs, AnimationDefinition} from "./animation.ts";
 import type {AnimationTiming, AnimationTimingOptions} from "./animation-timing.ts";
 import {type At, type PositionDescriptor, createPositionDescriptor} from "./at.ts";
 import type {AnimationMapping, PlatformContract, ValuesOf} from "./platform-contract.ts";
@@ -44,7 +44,7 @@ export type SequenceMapping<Platform extends PlatformContract, Timing extends Se
 
 const SEQUENCE_DEFINITION_CONSTRUCTION_LICENSE = Symbol("SequenceDefinitionConstructionLicense");
 
-function createSequenceDefinitionBuilder(): SequenceDefinitionBuilder {
+function createSequenceDefinitionBuilder<Platform extends PlatformContract>(): SequenceDefinitionBuilder<Platform> {
     return new (SequenceDefinitionBuilder as any)([], SEQUENCE_DEFINITION_CONSTRUCTION_LICENSE);
 }
 function createSequenceDefinition<Platform extends PlatformContract>(entries: SequenceDefinitionEntries<Platform>): SequenceDefinition<Platform> {
@@ -52,11 +52,11 @@ function createSequenceDefinition<Platform extends PlatformContract>(entries: Se
 }
 
 /** A sequence built entry by entry, or a sequence timing given with its mapping. */
-export function sequence(): SequenceDefinitionBuilder;
+export function sequence<Platform extends PlatformContract>(): SequenceDefinitionBuilder<Platform>;
 export function sequence<Platform extends PlatformContract, Timing extends SequenceTiming>(timing: Timing, mapping: SequenceMapping<Platform, Timing>): SequenceDefinition<Platform>;
-export function sequence<Platform extends PlatformContract>(timing?: SequenceTiming, mapping?: SequenceMapping<Platform>): SequenceDefinitionBuilder | SequenceDefinition<Platform> {
+export function sequence<Platform extends PlatformContract>(timing?: SequenceTiming, mapping?: SequenceMapping<Platform>): SequenceDefinitionBuilder<Platform> | SequenceDefinition<Platform> {
     if (!timing) return createSequenceDefinitionBuilder();
-    return createSequenceDefinition(createDefinitionEntries(timing, mapping));
+    return createSequenceDefinition(deriveDefinitionEntries(timing, mapping));
 }
 
 /** Animations and other sequences laid out in time, ready to play any number of times. */
@@ -80,9 +80,9 @@ type DefinitionEntryArgs<Platform extends PlatformContract> = [definition: Defin
 
 /**
  * Builds a sequence definition; every `add` gives a new builder, and positions can refer to the entries named before them.
- * `Platform` and `Names` build up with every `add`: the platforms of the definitions added, and the names of the entries.
+ * `Platform` is what every entry must suit, and stays the same; `Names` builds up with the name of every entry added.
  */
-export class SequenceDefinitionBuilder<Platform extends PlatformContract = never, Names extends string = never> {
+export class SequenceDefinitionBuilder<Platform extends PlatformContract, Names extends string = never> {
     readonly #entries: SequenceDefinitionEntries<Platform>;
 
     private constructor(entries: SequenceDefinitionEntries<Platform>, license?: typeof SEQUENCE_DEFINITION_CONSTRUCTION_LICENSE) {
@@ -91,17 +91,14 @@ export class SequenceDefinitionBuilder<Platform extends PlatformContract = never
         this.#entries = entries;
     }
 
-    /** The types can't tell an inline entry's platform, so its target and values go unchecked, and `Platform` stays as it is. */
+    /** Adds an animation defined inline, with the arguments `createAnimation` takes, or a definition made earlier. */
     add<Name extends string = never>(
-        target: unknown,
-        values: { readonly [property: string]: unknown },
-        timing: AnimationTiming | AnimationTimingOptions,
+        ...args: [...animation: AnimationArgs<Platform>, placement?: EntryPlacementOptions<Name, Names>]
+    ): SequenceDefinitionBuilder<Platform, Names | Name>;
+    add<Name extends string = never>(
+        definition: Definition<Platform>,
         placement?: EntryPlacementOptions<Name, Names>
     ): SequenceDefinitionBuilder<Platform, Names | Name>;
-    add<Added extends PlatformContract, Name extends string = never>(
-        definition: Definition<Added>,
-        placement?: EntryPlacementOptions<Name, Names>
-    ): SequenceDefinitionBuilder<Platform | Added, Names | Name>;
     add(...args: unknown[]): SequenceDefinitionBuilder<PlatformContract, string> {
         const [definition, {name, at} = {}] = isDefinitionEntry(args) ? args : createInlineEntry(args as InlineEntryArgs<PlatformContract>);
         const earlierNames = this.#entries.flatMap(entry => entry.name ?? []);
@@ -130,14 +127,14 @@ function createInlineEntry<Platform extends PlatformContract>([target, values, t
 }
 
 /** The definitions of a sequence timing's entries, made from its mapping, which must map every entry; `path` leads to a nested one in messages. */
-function createDefinitionEntries<Platform extends PlatformContract>(timing: SequenceTiming, mapping: SequenceMapping<Platform> | undefined, path?: string): SequenceDefinitionEntries<Platform> {
+function deriveDefinitionEntries<Platform extends PlatformContract>(timing: SequenceTiming, mapping: SequenceMapping<Platform> | undefined, path?: string): SequenceDefinitionEntries<Platform> {
     assertDefined(mapping, () => errors.missingMapping(path));
     return timing.entries.map((entry): SequenceDefinitionEntry<Platform> => {
         const {name, position} = entry;
         const entryPath = path ? `${path}>${name}` : name;
         const entryMapping = mapping[name];
         if ('sequence' in entry)
-            return {name, position, sequence: createSequenceDefinition(createDefinitionEntries(entry.sequence, entryMapping as SequenceMapping<Platform> | undefined, entryPath))};
+            return {name, position, sequence: createSequenceDefinition(deriveDefinitionEntries(entry.sequence, entryMapping as SequenceMapping<Platform> | undefined, entryPath))};
 
         assertDefined(entryMapping, () => errors.missingMapping(entryPath));
         const [target, values]: [target?: Platform["target"], values?: ValuesOf<Platform>] = Array.isArray(entryMapping) ? entryMapping : [];
