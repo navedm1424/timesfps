@@ -1,10 +1,14 @@
-# What is an animation?
+# Conceiving TimesFPS
+
+This document works its way from a simple question, what an animation is, to the design of a function that creates one. In between, it looks at how animations happen in software, how programmers prefer to write them, and what it takes to get from one to the other.
+
+## What is an animation?
 
 Ask anyone what an animation is, and the picture that comes to mind is of something moving. That is how we generally understand animation: something moves.
 
-That something moves within the world. So how do we understand the world? How do we read it, how do we translate it? What language does it speak? The language of our world is mathematics: numbers, values. We have assigned a number to everything that moves. What moves, then, is a value, and that value belongs to a subject. An animation is a value that moves.
+That something moves within the world, and the language of our world is mathematics. We describe what we see in numbers: where a thing is, how large it is, how far it has turned, how bright it is. When the thing moves, it's one of those numbers that changes.
 
-Things move in relation to one another, and that is often how we describe their motion. A player, on the other hand, needs every answer about that motion already worked out. Much of what follows is about getting from one to the other.
+Technically, then, what moves is a value, and that value belongs to a system of values: a subject, or a target. Within that system, the value is a property.
 
 ## The questions an animation answers
 
@@ -12,98 +16,148 @@ To exist, an animation has to answer a number of questions:
 
 - **What is moving?** The property. This is the most important question of all.
 - **What does the property belong to?** The subject, or the target.
-- **What values does the property move through?** Its stops.
-- **How does it move?** The easing curve, the motion.
-- **What moves the value?** The timeline. In the real world, that's time. In animations on the web, and in software in general, the idea can be broadened to anything that moves a value. It can be the position of your pointer: we map that position to a value, and you see an animation as you move the pointer. It can also be your scroll position.
-- **When does the value move?**
-- **For how long does it move?** The duration.
+- **What values does it move through?** Its stops.
+- **How does it move?** The easing, or the timing function.
+- **When does it move?** Its position, or start time.
+- **For how long does it move?** Its duration.
+- **What moves it?** The timeline.
 
-## Three arguments
+## How animations happen in software
 
-Now, let's design a function that animates something. I picture it taking three arguments:
+### Timelines
 
-1. **The target.** What does the value belong to?
-2. **The property values.** What moves? Which property's value is changing, and what stops does that value go through?
-3. **The one that answers several questions at once.** When does the value move, for how long, and how?
+In the real world, what moves a value is time. In software, the idea is broader: any number that changes can be a timeline. Time is one such number. Your scroll position is another, and so is the position of your pointer. Map the pointer's position to a value, and you see an animation as you move the pointer.
 
-### Why three?
+### Tracks
 
-Why not one argument for each question? A single object can answer many questions. Why not merge the second and third arguments, then, as many libraries do?
+What maps the timeline to a value is a track. A track belongs to one property of one target, and brings together all the animations of that property. Each animation covers a range of the timeline, and has the stops its value moves through and the timing functions that carry it from one stop to the next.
 
-It comes down to how objects work in programming. Names can clash. The third argument might have an option called `duration`, which answers how long something moves. But the target might also have a property called `duration`, and in a single object the two would collide.
+Whatever plays the animation, call it a player or an engine, reads the timeline's current number, looks it up on the track, and gets the value the property should have at that point.
 
-Hence the separation. The options that describe when and for how long something moves will never clash with one another, and neither will the names of a target's own properties. A clash is only possible between the two groups.
+For this to work, a track can't leave any question open. Every animation on it sits exactly where it belongs: when it moves, for how long, how, and through which stops are all settled.
 
-### The third argument depends on the timeline
+## How programmers write animations
 
-The shape of the third argument, meaning how the API receives its answers, depends heavily on the timeline. Asking a user when and for how long a value moves is very different when the animation is driven by scroll position than when it is driven by the document timeline, which is time itself.
+Is that how a programmer writes animations, though? It isn't. We could design an API that asks for the bare tracks, but writing them by hand would be painful, because it isn't how we think about motion.
+
+Things move in relation to one another. One animation starts when another ends, or halfway through it. A list of elements appears one after the other, each a little later than the last. A group of animations repeats as a whole, inside a larger sequence. On a bare track, each of these relationships becomes a set of absolute positions that the programmer has to calculate, and calculate again whenever a single duration changes.
+
+A programmer wants to describe the relationships. A player needs the absolute answers. Much of what follows is about getting from one to the other.
 
 ## The ergonomic layer
 
-On top of these three arguments, there is room for a convenience layer: a wide range of ergonomic utilities.
+This is why animation libraries have a convenience layer: a wide range of utilities that let programmers express animations the way they think about them.
 
-For example, the API could accept a selector in place of the actual target, simply because it's more ergonomic. It could also accept a value's stops in many different forms: a single value, or an array of values. Given an array, it could work out the offsets itself, or accept them along with the stops.
+Some of these utilities shape **when something moves, and for how long**. They don't always ask for a direct answer. They ask for something easier to give, and work out the answer from that:
 
-These utilities also shape how we ask when something moves and for how long. We don't always ask the user for direct answers. We give them options, and work out the answers from those:
+- With a **sequence**, the programmer says where an animation sits relative to another, with reference to either that animation's duration or its own.
+- With a **stagger**, a single animation affects many elements, and the programmer says how their start times are spread out.
+- With a **spring**, the programmer gives its parameters, and the duration is worked out from them.
 
-- With a spring, the user gives us its parameters, and we work out the duration.
-- With a sequence, the user tells us where an animation sits relative to another, with reference to either that animation's duration or its own.
+Others shape **what moves, and through which values**:
 
-If we stripped all of these utilities away, we would be left with an API that asks the user for the track itself. But that isn't really how things work. Things move in relation to one another. That is why these utilities exist, and why they have to be resolved.
+- A **target** can be given as a selector in place of the actual element, simply because it's more ergonomic.
+- A value's **stops** can take many forms, such as a single value or an array of values. Given an array, the API can work out the offsets itself, or accept them along with the stops.
 
-## From definitions to tracks
+None of these utilities exist on a track. They exist for the programmer, and so they have to be resolved before anything can be played.
 
-How do we turn all of this into something we can hand to a player, or an engine: the thing that reads the timeline's value and maps it to a track?
+## Points of customization and extension
 
-A player needs a target, the properties to animate, and the tracks associated with those properties. A track brings together all the animations of one property on one target, with every answer worked out. Each animation sits exactly where it belongs: when it moves, for how long, how, and through which stops are all settled.
+Nothing so far is specific to the web. Different platforms have different kinds of targets, those targets have different kinds of properties, and those properties take different kinds of values. A general animation library can't know them all in advance, so the API, the resolution process, and the pipeline as a whole have to be designed to allow for customization.
 
-What we have instead are animation definitions, which can be any arrangement of values, expressed through any number of convenience utilities. Getting from these definitions to tracks takes a lot of work.
+Some points of extension concern **what is animated**:
 
-The first thing that comes to mind is grouping. We have to group by target and property: collect every definition that animates the same property on the same target, and place them all on the same track. We also have to work out how they relate to one another, including where they overlap.
-
-So there is a track creation stage in the middle, and a lot has to be worked out before it can do its job:
-
-- **Groups.** There can be sequences, nested sequences, nested repeats, and so on. These are all essentially ergonomic utilities. The duration of each group has to be worked out, along with the position of the group and of every element in it.
-- **Timing.** In fact, every animation needs its duration and its position, meaning its start time, worked out.
-- **Delays and staggering.** A single animation can affect many elements, which calls for staggering. The utilities for delays and staggers have to be worked out too.
-- **Targets.** Every target has to be known before we create the tracks.
-
-This suggests another stage before track creation. Let's call it the resolve stage. The definition layer passes its output to the resolve stage, which strips away the ergonomic utilities and resolves a great deal along the way. The definition layer can resolve a lot by itself, too. More on that below.
-
-## Points of extension
-
-Much of this is customizable, so the API, the workflow, the resolution process, and the pipeline as a whole have to be designed to allow for it. Among the points of extension are:
-
-- What the timeline is.
-- What the easing is, including custom easings.
 - What kinds of targets there are.
 - What kinds of properties those targets have.
 - What kinds of values those properties take.
 - How those values interpolate.
-- How we receive a target. For example, as a selector instead of the actual element.
-- How we receive the easing. For example, as a spring configuration instead of the actual easing function.
-- How we receive the position and duration of an animation within a given timeline.
 
-There are, then, many ways to arrive at the answers the third argument provides: when the value moves, for how long, and how.
+Others concern **what drives the animation**:
+
+- What the timeline is.
+- What the easing is, including custom easings.
+
+The rest concern **how the answers are given**, which is to say the ergonomic layer itself:
+
+- How a target is received. For example, as a selector instead of the actual element.
+- How the easing is received. For example, as a spring configuration instead of the actual easing function.
+- How the position and duration of an animation within a given timeline are received.
+
+## From an ergonomic API to something playable
+
+What the programmer gives us are animation definitions, which can be any arrangement of values, expressed through any number of utilities. What a player needs are tracks. How do we get from one to the other?
+
+The first thing that comes to mind is **grouping**. A track holds every animation of one property on one target, so we have to group by target and property: collect all the definitions that animate the same property on the same target, place them on the same track, and work out how they relate to one another, including where they overlap.
+
+But we can't group what we don't yet know. Before we group, we have to **resolve**:
+
+- **Targets.** Every target has to be known, or there is nothing to group by.
+- **Timing.** Every animation needs its duration and its position worked out, or it can't be placed on a track.
+- **Delays and staggers.** These affect the position of each animation, and a stagger does so separately for each target.
+- **Groups.** There can be sequences, nested sequences, nested repeats, and so on. The duration of each group has to be worked out, along with the position of the group and of every element in it.
+
+Not everything has to be resolved at once, however. Some things are constant and can be settled as soon as a definition is written. Others are dynamic and have to wait. A few can't be settled until the tracks exist. That order gives us the pipeline.
 
 ## The pipeline
 
-### Definition
+### 1. Definition
 
-The definition layer resolves whatever is constant. The kinds of properties and values we accept are customizable, so it doesn't resolve those. What it does resolve is the shape we receive them in. A value's stops, for instance, can be given in several different forms, and the definition layer can bring them all into one uniform shape.
+The definition layer resolves whatever is constant, and brings it into a uniform shape. A value's stops, for instance, can be given in several different forms, and every later stage is simpler if it only has to deal with one.
 
-### Resolution
+It works on the shape of what it receives, not the meaning. The kinds of properties and values are customizable, so the definition layer doesn't resolve those.
 
-The resolve stage works out the targets, when each value moves, and for how long. It doesn't have to specify how a value moves (the easing function), because track creation doesn't need to know.
+### 2. Resolution
 
-### Track creation
+The resolve stage takes care of whatever is dynamic. It strips away the ergonomic utilities and settles the three things that grouping depends on: the targets, when each value moves, and for how long.
 
-The track creation stage needs the targets, when they move, and for how long. With those in hand, it can create the tracks.
+It doesn't have to settle how a value moves, because track creation doesn't need to know.
 
-### After track creation
+### 3. Track creation
 
-Once the tracks exist, we can resolve any missing values, along with how each value moves: its easing function and the stops it takes. This can wait until after track creation because a missing value, or the velocity of a spring, can depend on where the animation eventually lands on the track.
+With the targets, positions, and durations in hand, this stage groups the animations by target and property, and places each one on its track.
 
-### Assignment
+### 4. Completing the tracks
 
-Then there is the assignment stage, though there may be a better name for it. This is where we can combine different values into a single value, apply those transformations, or decide which engine animates a given property, since there can be many different engines.
+Once the tracks exist, we can resolve what was left open: any missing values, the stops each animation takes, and its timing function.
+
+This has to wait until after track creation because some of these answers depend on where an animation lands on its track. A missing starting value, for example, can depend on the animation that comes before it, and so can the initial velocity of a spring.
+
+### 5. Transformation
+
+The properties a programmer animates aren't always the ones the platform understands. This stage applies any transformations the properties need, such as combining several values into a single one.
+
+### 6. Assignment
+
+There can be many different engines, and not every engine suits every property. This stage decides which engine animates which property.
+
+### 7. Playback
+
+Each engine receives its tracks, reads the timeline, and plays them.
+
+## Designing an `animate` function
+
+With all of this in mind, let's design the function at the front of the pipeline: one that animates something. I picture it taking three arguments:
+
+```
+animate(target, properties, options)
+```
+
+1. **The target.** What does the value belong to?
+2. **The properties.** Which values move, and through which stops?
+3. **The options.** When do the values move, for how long, and how?
+
+### Why three arguments?
+
+An argument doesn't have to answer just one question. A single object can answer many, as the third argument does. So why not go further, and merge the second and third arguments into one, as many libraries do?
+
+The reason is that names can clash. The third argument might have an option called `duration`, which says how long something moves. But a target might also have a property called `duration`, and in a single object the two would collide.
+
+A library made only for the web could live with this, since it knows which properties it's dealing with. We're designing a general and customizable one, where a target can be anything and its properties can have any name.
+
+Hence the separation. The options will never clash with one another, and neither will the names of a target's own properties. A clash is only possible between the two groups, so we keep the two groups apart.
+
+### The third argument depends on the timeline
+
+The shape of the third argument depends heavily on the timeline. Asking when and for how long a value moves means one thing when the animation is driven by time, and quite another when it's driven by scroll position. In the first case, the answers are moments and durations. In the second, they're positions and distances.
+
+The third argument is also where much of the ergonomic layer lives. There are many ways to arrive at the answers it provides, and, like the timeline itself, they are open to extension.
