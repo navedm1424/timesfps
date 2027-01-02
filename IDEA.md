@@ -1,30 +1,28 @@
 # Conceiving TimesFPS
 
-This document works its way from a simple question, what an animation is, to the design of a function that creates one. In between, it looks at how animations happen in software, how programmers prefer to write them, and what it takes to get from one to the other.
-
 ## What is an animation?
 
-Ask anybody what an animation is, and the picture that comes to mind is of something moving. That is how we generally understand animation: something moves.
+What is an animation? Ask someone that question, and the picture that comes to mind is of something moving. It could also be something changing in size or color. What these have in common is a visual change, and that is how we generally understand animation.
 
-The word itself is worth a closer look. "Animate," as an adjective, means "alive." In fact, it comes from the Latin animātus, meaning "filled with breath or life", which traces back to anima, meaning "breath, soul, life" and the Proto-Indo-European root for "to breathe". That's exactly where "animal" comes from. Naturally, it seems that animation is synonymous with life.
+The word itself is worth a closer look. "Animate," as an adjective, means "alive." In fact, it comes from the Latin animātus, meaning "filled with breath or life", which traces back to anima, meaning "breath, soul, life", and the Proto-Indo-European root for "to breathe". That's exactly where "animal" comes from. Naturally, it seems that animation is synonymous with life.
 
-Why, then, is animation commonly understood as merely the motion of something? Perhaps, the way we know something is alive is by seeing whether it moves. A dead animal does not move. Death is visualized as stillness. But plenty of things are still. A tree stands in one place all its life. So are trees dead? An ember lies motionless in the hearth. So are embers dead? A traffic light never leaves its post. So are traffic lights dead?
+Perhaps the way we know something is alive is by seeing whether it changes. Where nothing changes, nothing lives. Stasis signals death. A tree buds, grows, and sheds its leaves; when the seasons pass and nothing about it changes, we say it's dead. An ember brightens and fades; when its glow is gone for good, it's a dead ember. A traffic light turns from red to green; when it no longer changes, it's dead too.
 
-Animations are more than mere motion. A color changing is a color animation. A shape changing is a morph animation. What identifies life isn't motion alone, but change of any kind. Death, therefore, is a visual lack of change. The tree buds, grows, and sheds its leaves; when the seasons pass and nothing about it changes, we say it's dead. The ember brightens and fades; when its glow is gone for good, it's a dead ember. The traffic light turns from red to green; when it no longer changes, it's dead too. None of them had to move to seem alive. They only had to change.
+A lack of change isn't always death, though. If you persist in your goals, that's a lack of change, but it isn't death. If you hold firm to your morals, that's a lack of change, but it isn't death. Stability is also reliability. There are fundamental realities that have always been true. The more fundamental something is, the less it changes over time. Then again, if you don't go anywhere with your goals, if you don't fight for your morals, if your stability isn't ultimately bringing about change, that's as good a signal of death as any.
 
-Notice how I said "visual" because, of course, this is a very superficial description of life. If you persist in your goals, that's a lack of change, but it isn't death. If you hold firm to your morals, that's a lack of change, but it isn't death. There are fundamental realities that have always been true. The more fundamental something is, the less it changes over time. Animations are visual phenomena; they don't pertain to the fundamental truths about something. An animation, therefore, is a visual, superficial change that indicates life.
+I can't resist a little philosophy now and then. The point is that animations don't pertain to the fundamental truths about something; they have to do with visual, superficial changes.
 
-I digressed into a little philosophical note on what animations are not. Let's turn to the mathematical and technical side. Everything that changes does so within the world, and the language of our world is mathematics. We describe what we see in numbers: where a thing is, how large it is, how far it has turned, how bright it is. When the thing changes, so does one of those numbers. Put that together with what the word itself tells us, and we arrive at a technical conclusion: an animation is a value changing.
+Let's turn to the mathematical and technical side. Everything that changes does so within the world, and the language of our world is mathematics. We describe what we see in numbers: where a thing is, how large it is, how far it has turned, how bright it is. When the thing changes, so does one of those numbers. Something has to drive that change, and in our world, that something is time. Without time, there's no change. One change can drive another change, such as your hand moving an object it's holding. The original driver is always time.
 
-Now, something has to drive that change, and in our world, that something is time. Without time, there's no change. One change can drive another change, such as your hand moving an object it's holding. The original driver is always time.
+Put this together with what the word itself tells us, and we arrive at a technical definition of an animation: a value changing, driven by another changing value. That ties in with the traditional definition, too: a rapid sequence of static images, each slightly different from the last, that creates the illusion of movement. What changes is the image, and what drives the change is time.
 
 ## The questions an animation answers
 
-From the above discussion, we can glean a few questions that an animation has to answer in order to exist:
+A particular animation has to answer five questions:
 
 - **What is changing?** That's the value.
-- **How does it change?** The answer can include the keyframes the value moves through, the easing, a value expression, or all of these.
 - **When does it change?** The start time.
+- **How does it change?** This can include the keyframes the value moves through, the easing, a value expression, or all of these.
 - **For how long does it change?** The duration.
 - **What drives the change?** The timeline.
 
@@ -44,7 +42,7 @@ For this to work, a track can't leave any question open. Every animation on it s
 
 ## How programmers write animations
 
-Is that how a programmer writes animations, though? It isn't. We could design an API that asks for the bare tracks, but writing them by hand would be painful, because it isn't how we think about change.
+Is that how a programmer writes animations? We could design an API that asks for the bare tracks, but writing them by hand would be painful, because it isn't how we think about change.
 
 Things change in relation to one another. One value starts changing when another stops, or when another is halfway through its change. A list of elements appears one after the other, each a little later than the last. A group of animations repeats as a whole, inside a larger sequence. On a bare track, each of these relationships becomes a set of absolute positions that the programmer has to calculate, and calculate again whenever a single duration changes.
 
@@ -58,7 +56,7 @@ Some of these utilities shape **when something changes, and for how long**. They
 
 - With a **sequence**, the programmer says where an animation sits relative to another, with reference to either that animation's duration or its own.
 - With a **stagger**, a single animation affects many targets, and the programmer says how their start times are spread out.
-- With a **spring**, the programmer gives its parameters, and the duration is worked out from them.
+- With a **spring**, the programmer gives its parameters, and the duration and timing function are worked out from them.
 
 Others shape **what changes, and through which values**:
 
@@ -101,16 +99,17 @@ But we can't group what we don't yet know. Before we group, we have to **resolve
 - **Timing.** Every animation needs its duration and its start time worked out, or it can't be placed on a track.
 - **Delays and staggers.** These affect the start time of each animation, and a stagger does so separately for each target.
 - **Groups.** There can be sequences, nested sequences, nested repeats, and so on. The duration of each group has to be worked out, along with the start time of the group and of every element in it.
+- **And more.**
 
 Not everything has to be resolved at once, however. Some things are constant and can be settled as soon as a description is written. Others are dynamic and have to wait. A few can't be settled until the tracks exist. That order gives us the pipeline.
 
 ## The pipeline
 
-### 1. Definition
+### 1. Description
 
-The definition layer resolves whatever is constant, and brings it into a uniform shape. A value's keyframes, for instance, can be given in several different forms, and every later stage is simpler if it only has to deal with one.
+The description layer resolves whatever is constant, and brings it into a uniform shape. Regardless of the number of ways the API can receive them, there's always a target and at least one of three things: keyframes, easing, and value expression. The arguments can be customized 
 
-It works on the shape of what it receives, not the meaning. The kinds of properties and values are customizable, so the definition layer doesn't resolve those.
+It works on the shape of what it receives, not the meaning. The kinds of properties and values are customizable, so the description layer doesn't resolve those.
 
 ### 2. Resolution
 
@@ -139,31 +138,3 @@ There can be many different engines, and not every engine suits every property. 
 ### 7. Playback
 
 Each engine receives its tracks, reads the timeline, and plays them.
-
-## Designing an `animate` function
-
-With all of this in mind, let's design the function at the front of the pipeline: one that animates something. I picture it taking three arguments:
-
-```
-animate(target, properties, options)
-```
-
-1. **The target.** What does the value belong to?
-2. **The properties.** Which values move, and through which keyframes?
-3. **The options.** When do the values move, for how long, and how?
-
-### Why three arguments?
-
-An argument doesn't have to answer just one question. A single object can answer many, as the third argument does. So why not go further, and merge the second and third arguments into one, as many libraries do?
-
-The reason is that names can clash. The third argument might have an option called `duration`, which says how long something moves. But a target might also have a property called `duration`, and in a single object the two would collide.
-
-A library made only for the web could live with this, since it knows which properties it's dealing with. We're designing a general and customizable one, where a target can be anything and its properties can have any name.
-
-Hence the separation. The options will never clash with one another, and neither will the names of a target's own properties. A clash is only possible between the two groups, so we keep the two groups apart.
-
-### The third argument depends on the timeline
-
-The shape of the third argument depends heavily on the timeline. Asking when and for how long a value moves means one thing when the animation is driven by time, and quite another when it's driven by scroll position. In the first case, the answers are moments and durations. In the second, they're positions and distances.
-
-The third argument is also where much of the ergonomic layer lives. There are many ways to arrive at the answers it provides, and, like the timeline itself, they are open to extension.

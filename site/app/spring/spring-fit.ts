@@ -1,12 +1,12 @@
 import {animation, type SpringTransitionOptions} from "timesfps";
 import {
+    createNativeEffects,
+    createTracks,
     CubicBezierEasing,
-    NativeEffectsResolver,
     type NativeKeyframe,
     naming,
     plan,
-    SpringSplineFitter,
-    TracksResolver
+    SpringSplineFitter
 } from "timesfps/internals";
 import {springEasingOf} from "./spring-parameters";
 
@@ -42,9 +42,8 @@ const sampleCount = 600;
 export function fitSpring(transition: SpringTransitionOptions): SpringFit {
     const easing = springEasingOf(transition);
     const {spring, duration} = easing;
-    const splinePoints = Object.entries(SpringSplineFitter.fit(easing))
-        .map(([offset, point]) => ({time: Number(offset) * duration, ...point}))
-        .sort((first, second) => first.time - second.time);
+    const splinePoints = SpringSplineFitter.fit(easing)
+        .map(({point, offset, ...knot}) => ({time: point * duration, progress: offset, ...knot}));
 
     const times = Array.from({length: sampleCount + 1}, (_, index) => duration * index / sampleCount);
     const springProgresses = times.map(time => spring.positionAt(time));
@@ -79,8 +78,8 @@ function keyframesOf(transition: SpringTransitionOptions): readonly NativeKeyfra
     const definition = animation(standInElement, {opacity: [0, 1]}, transition);
     const definitionPlan = plan(definition, () => [standInElement]);
     if (!definitionPlan) throw new Error("A spring on its stand-in element should have a plan.");
-    const tracks = NativeEffectsResolver.resolve(new TracksResolver(definitionPlan, naming).resolve());
-    const [effect, ...others] = tracks.get(standInElement)!.opacity!;
+    const effects = createNativeEffects(createTracks(definitionPlan, naming));
+    const [effect, ...others] = effects.get(standInElement)!.opacity!;
     if (!effect || others.length > 0) throw new Error("A spring on its own should play as one effect.");
     return effect.keyframes;
 }
@@ -89,7 +88,7 @@ function keyframesOf(transition: SpringTransitionOptions): readonly NativeKeyfra
 function keyframePlaybackOf(keyframes: readonly NativeKeyframe[], duration: number): (time: number) => number {
     const curves = keyframes.map(({easing}) => {
         if (!easing || easing.type === "linear") return undefined;
-        if (easing.type === "cubic-bezier") return new CubicBezierEasing(easing.definition);
+        if (easing.type === "cubic-bezier") return new CubicBezierEasing(easing.params);
         throw new Error(`The keyframes ease with ${easing.type}, which the fit can't play.`);
     });
     return time => {
@@ -99,7 +98,7 @@ function keyframePlaybackOf(keyframes: readonly NativeKeyframe[], duration: numb
         const from = keyframes[index - 1]!;
         const to = keyframes[index]!;
         const localOffset = to.offset > from.offset ? (offset - from.offset) / (to.offset - from.offset) : 1;
-        const easedProgress = curves[index - 1]?.progressAt(localOffset) ?? localOffset;
+        const easedProgress = curves[index - 1]?.at(localOffset) ?? localOffset;
         return Number(from.value) + (Number(to.value) - Number(from.value)) * easedProgress;
     };
 }
@@ -111,6 +110,6 @@ function splineProgressAt(points: readonly SplinePoint[], time: number): number 
     const from = points[index - 1]!;
     const to = points[index]!;
     const offset = to.time > from.time ? (time - from.time) / (to.time - from.time) : 1;
-    const easedProgress = to.easing?.progressAt(offset) ?? offset;
+    const easedProgress = to.easing?.at(offset) ?? offset;
     return from.progress + (to.progress - from.progress) * easedProgress;
 }
